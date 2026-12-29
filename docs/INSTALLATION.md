@@ -53,9 +53,12 @@ uv run --extra mjwarp pytest -q -m "not cuda"
 
 ---
 
-## 2. External Robot Meshes & Textures
+## 2. External Robot Meshes, Optional EMR Retargeting & Textures
 
-Binary mesh and texture assets for Unitree G1 (29-DoF) and EngineAI T800 (25-DoF) are **not** redistributed in this repository. Provide local asset directories via environment variables or `--mesh-dir`:
+Robot MJCF kinematic/collision templates for **Unitree G1 (29-DoF)** (`src/flashmimic/assets/g1/`) and **EngineAI T800 (25-DoF)** (`src/flashmimic/assets/t800/`) are bundled directly in this repository, and all CPU data-preparation FK commands (`flashmimic-prepare-data build|from-joints|lafan1|retarget-t800`) run mesh-free without external mesh files.
 
-- **Unitree G1 (29-DoF)**: `export FLASHMIMIC_G1_MESH_DIR=/path/to/unitree_g1_meshes` (directory directly containing `pelvis.STL` and G1 `*.STL` visual meshes). If unset, FlashMimic automatically queries UniLab's built-in robot asset hub (`robots/g1/assets`).
-- **EngineAI T800 (25-DoF)**: `export FLASHMIMIC_T800_MESH_DIR=/path/to/t800/meshes` (directory directly containing `*.obj` meshes, with textures in the sibling directory `/path/to/t800/texture/*.png` matching `src/flashmimic/assets/t800/assets.xml` and `t800_sonic.xml`).
+Binary 3D visual meshes and textures (used for GPU training scenes, interactive Viser visualization, and offline rendering) are **not** redistributed in this repository. Provide local asset directories via environment variables or `--mesh-dir`:
+
+- **Unitree G1 (29-DoF)**: `export FLASHMIMIC_G1_MESH_DIR=/path/to/unitree_g1_meshes` (directory directly containing `pelvis.STL` and G1 `*.STL` visual meshes from official Unitree G1 URDF/MJCF releases such as `unitreerobotics/unitree_ros` / `unitree_rl_lab`). If unset, FlashMimic automatically queries UniLab's built-in robot asset hub (`robots/g1/assets`).
+- **EngineAI T800 (25-DoF)**: `export FLASHMIMIC_T800_MESH_DIR=/path/to/t800/meshes` (directory directly containing `*.obj` meshes, with textures in the sibling directory `/path/to/t800/texture/*.png` from the official EngineAI T800 SDK matching `src/flashmimic/assets/t800/assets.xml` and `t800_sonic.xml`).
+- **Optional EngineAI T800 SMPL-X Retargeting**: Only required if running `flashmimic-prepare-data retarget-t800` from scratch — install unmodified upstream `Beat-in-our-hearts/EMR` (`>=0.2.7`, including `0.2.10+`) and CPU `jax` into a dedicated retargeting environment (`emr`/`jax` are imported lazily and are not required for base `flashmimic` installs).

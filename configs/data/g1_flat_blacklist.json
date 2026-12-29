@@ -1,0 +1,3544 @@
+{
+  "schema": "flashmimic.g1_flat_blacklist.v1",
+  "robot": "g1_29dof",
+  "description": "Pure-ID physical-feasibility exclusion manifest for the Unitree G1 flat-ground BONES-SEED corpus: 350 excluded clips in the 129,780-clip packed store (yielding 129,430 active flat training clips), plus the 5 >pi joint-jump clips dropped when packing from the 129,785-clip filtered store.",
+  "total_source_clips": 129785,
+  "total_packed_clips": 129780,
+  "active_clips": 129430,
+  "excluded_count": 350,
+  "excluded_clips": [
+    1904,
+    1905,
+    5322,
+    5323,
+    5328,
+    5329,
+    5394,
+    5395,
+    5458,
+    5459,
+    5464,
+    5465,
+    5476,
+    5477,
+    10427,
+    10428,
+    10429,
+    10430,
+    10431,
+    10432,
+    10433,
+    10434,
+    10435,
+    10436,
+    10437,
+    10438,
+    10439,
+    10440,
+    10441,
+    10442,
+    12188,
+    12189,
+    12382,
+    12383,
+    12796,
+    12797,
+    12816,
+    12817,
+    12828,
+    12829,
+    12868,
+    12869,
+    13370,
+    13371,
+    19240,
+    19241,
+    19382,
+    19383,
+    26565,
+    26566,
+    26567,
+    26568,
+    26569,
+    26570,
+    26571,
+    26572,
+    26573,
+    26574,
+    29349,
+    29350,
+    29351,
+    29352,
+    29355,
+    29356,
+    29365,
+    29366,
+    30333,
+    30334,
+    30335,
+    30336,
+    30339,
+    30340,
+    32543,
+    32544,
+    32551,
+    32552,
+    32561,
+    32562,
+    32571,
+    32572,
+    32573,
+    32574,
+    32575,
+    32576,
+    32579,
+    32580,
+    32585,
+    32586,
+    32589,
+    32590,
+    32603,
+    32604,
+    32667,
+    32668,
+    32671,
+    32672,
+    32681,
+    32682,
+    32699,
+    32700,
+    33223,
+    33224,
+    33227,
+    33228,
+    33231,
+    33232,
+    33237,
+    33238,
+    33239,
+    33240,
+    33265,
+    33266,
+    33269,
+    33270,
+    33271,
+    33272,
+    33273,
+    33274,
+    33275,
+    33276,
+    33277,
+    33278,
+    33279,
+    33280,
+    34105,
+    34106,
+    34107,
+    34108,
+    34111,
+    34112,
+    36251,
+    36252,
+    36253,
+    36254,
+    36255,
+    36256,
+    36257,
+    36258,
+    36259,
+    36260,
+    36261,
+    36262,
+    37734,
+    37735,
+    37752,
+    37753,
+    37762,
+    37763,
+    37802,
+    37803,
+    37812,
+    37813,
+    37816,
+    37817,
+    37818,
+    37819,
+    37832,
+    37833,
+    37842,
+    37843,
+    37846,
+    37847,
+    37848,
+    37849,
+    37862,
+    37863,
+    37872,
+    37873,
+    37878,
+    37879,
+    40654,
+    40655,
+    40658,
+    40659,
+    41006,
+    41007,
+    50244,
+    50245,
+    76442,
+    76443,
+    76444,
+    76445,
+    76446,
+    76447,
+    76448,
+    76449,
+    76450,
+    76451,
+    76452,
+    76453,
+    76454,
+    76455,
+    76456,
+    76457,
+    76458,
+    76459,
+    76460,
+    76461,
+    76462,
+    76463,
+    76464,
+    76465,
+    76466,
+    76467,
+    76468,
+    76469,
+    76470,
+    76471,
+    76472,
+    76473,
+    76474,
+    76475,
+    76476,
+    76477,
+    76478,
+    76479,
+    76480,
+    76481,
+    76482,
+    76483,
+    76484,
+    76485,
+    76486,
+    76487,
+    76488,
+    76489,
+    76490,
+    76491,
+    76492,
+    76493,
+    76494,
+    76495,
+    76496,
+    76497,
+    76498,
+    76499,
+    76500,
+    76501,
+    76502,
+    76503,
+    76504,
+    76505,
+    76506,
+    76507,
+    76508,
+    76509,
+    76510,
+    76511,
+    77488,
+    77489,
+    77490,
+    77491,
+    77626,
+    77627,
+    77628,
+    77629,
+    77762,
+    77763,
+    77764,
+    77765,
+    77766,
+    77767,
+    77984,
+    77985,
+    77990,
+    77991,
+    78180,
+    78181,
+    78198,
+    78199,
+    78202,
+    78203,
+    78214,
+    78215,
+    78259,
+    78260,
+    78929,
+    78930,
+    79653,
+    79654,
+    79661,
+    79662,
+    79669,
+    79670,
+    79671,
+    79672,
+    88989,
+    88990,
+    89225,
+    89226,
+    91024,
+    91025,
+    91032,
+    91033,
+    91042,
+    91043,
+    91190,
+    91191,
+    91961,
+    91962,
+    91963,
+    91964,
+    91965,
+    91966,
+    91967,
+    91968,
+    91969,
+    91970,
+    98564,
+    98565,
+    98568,
+    98569,
+    98576,
+    98577,
+    98580,
+    98581,
+    101856,
+    101857,
+    101858,
+    101859,
+    101862,
+    101863,
+    107577,
+    107578,
+    107579,
+    107580,
+    107581,
+    107582,
+    107585,
+    107586,
+    107625,
+    107626,
+    107627,
+    107628,
+    107633,
+    107634,
+    107637,
+    107638,
+    107641,
+    107642,
+    109533,
+    109534,
+    109535,
+    109536,
+    110961,
+    110962,
+    111805,
+    111806,
+    111807,
+    111808
+  ],
+  "source_clip_ids": [
+    1904,
+    1905,
+    5322,
+    5323,
+    5328,
+    5329,
+    5394,
+    5395,
+    5458,
+    5459,
+    5464,
+    5465,
+    5476,
+    5477,
+    10427,
+    10428,
+    10429,
+    10430,
+    10431,
+    10432,
+    10433,
+    10434,
+    10435,
+    10436,
+    10437,
+    10438,
+    10439,
+    10440,
+    10441,
+    10442,
+    12189,
+    12190,
+    12383,
+    12384,
+    12797,
+    12798,
+    12817,
+    12818,
+    12829,
+    12830,
+    12869,
+    12870,
+    13371,
+    13372,
+    19241,
+    19242,
+    19383,
+    19384,
+    26566,
+    26567,
+    26568,
+    26569,
+    26570,
+    26571,
+    26572,
+    26573,
+    26574,
+    26575,
+    29350,
+    29351,
+    29352,
+    29353,
+    29356,
+    29357,
+    29366,
+    29367,
+    30334,
+    30335,
+    30336,
+    30337,
+    30340,
+    30341,
+    32544,
+    32545,
+    32552,
+    32553,
+    32562,
+    32563,
+    32572,
+    32573,
+    32574,
+    32575,
+    32576,
+    32577,
+    32580,
+    32581,
+    32586,
+    32587,
+    32590,
+    32591,
+    32604,
+    32605,
+    32668,
+    32669,
+    32672,
+    32673,
+    32682,
+    32683,
+    32700,
+    32701,
+    33224,
+    33225,
+    33228,
+    33229,
+    33232,
+    33233,
+    33238,
+    33239,
+    33240,
+    33241,
+    33266,
+    33267,
+    33270,
+    33271,
+    33272,
+    33273,
+    33274,
+    33275,
+    33276,
+    33277,
+    33278,
+    33279,
+    33280,
+    33281,
+    34106,
+    34107,
+    34108,
+    34109,
+    34112,
+    34113,
+    36252,
+    36253,
+    36254,
+    36255,
+    36256,
+    36257,
+    36258,
+    36259,
+    36260,
+    36261,
+    36262,
+    36263,
+    37736,
+    37737,
+    37754,
+    37755,
+    37764,
+    37765,
+    37804,
+    37805,
+    37814,
+    37815,
+    37818,
+    37819,
+    37820,
+    37821,
+    37834,
+    37835,
+    37844,
+    37845,
+    37848,
+    37849,
+    37850,
+    37851,
+    37864,
+    37865,
+    37874,
+    37875,
+    37880,
+    37881,
+    40656,
+    40657,
+    40660,
+    40661,
+    41008,
+    41009,
+    50246,
+    50247,
+    76444,
+    76445,
+    76446,
+    76447,
+    76448,
+    76449,
+    76450,
+    76451,
+    76452,
+    76453,
+    76454,
+    76455,
+    76456,
+    76457,
+    76458,
+    76459,
+    76460,
+    76461,
+    76462,
+    76463,
+    76464,
+    76465,
+    76466,
+    76467,
+    76468,
+    76469,
+    76470,
+    76471,
+    76472,
+    76473,
+    76474,
+    76475,
+    76476,
+    76477,
+    76478,
+    76479,
+    76480,
+    76481,
+    76482,
+    76483,
+    76484,
+    76485,
+    76486,
+    76487,
+    76488,
+    76489,
+    76490,
+    76491,
+    76492,
+    76493,
+    76494,
+    76495,
+    76496,
+    76497,
+    76498,
+    76499,
+    76500,
+    76501,
+    76502,
+    76503,
+    76504,
+    76505,
+    76506,
+    76507,
+    76508,
+    76509,
+    76510,
+    76511,
+    76512,
+    76513,
+    77490,
+    77491,
+    77492,
+    77493,
+    77628,
+    77629,
+    77630,
+    77631,
+    77764,
+    77765,
+    77766,
+    77767,
+    77768,
+    77769,
+    77986,
+    77987,
+    77992,
+    77993,
+    78182,
+    78183,
+    78200,
+    78201,
+    78204,
+    78205,
+    78216,
+    78217,
+    78261,
+    78262,
+    78931,
+    78932,
+    79655,
+    79656,
+    79663,
+    79664,
+    79671,
+    79672,
+    79673,
+    79674,
+    88991,
+    88992,
+    89227,
+    89228,
+    91026,
+    91027,
+    91034,
+    91035,
+    91044,
+    91045,
+    91192,
+    91193,
+    91963,
+    91964,
+    91965,
+    91966,
+    91967,
+    91968,
+    91969,
+    91970,
+    91971,
+    91972,
+    98566,
+    98567,
+    98570,
+    98571,
+    98578,
+    98579,
+    98582,
+    98583,
+    101859,
+    101860,
+    101861,
+    101862,
+    101865,
+    101866,
+    107580,
+    107581,
+    107582,
+    107583,
+    107584,
+    107585,
+    107588,
+    107589,
+    107628,
+    107629,
+    107630,
+    107631,
+    107636,
+    107637,
+    107640,
+    107641,
+    107644,
+    107645,
+    109536,
+    109537,
+    109538,
+    109539,
+    110964,
+    110965,
+    111808,
+    111809,
+    111810,
+    111811
+  ],
+  "clip_ids": [
+    "balled_up_R_001__A428",
+    "balled_up_R_001__A428_M",
+    "body_search_002__A054",
+    "body_search_002__A054_M",
+    "body_search_002__A058",
+    "body_search_002__A058_M",
+    "body_search_003__A058",
+    "body_search_003__A058_M",
+    "body_search_004__A054",
+    "body_search_004__A054_M",
+    "body_search_004__A058",
+    "body_search_004__A058_M",
+    "body_search_004__A099",
+    "body_search_004__A099_M",
+    "choreography1_injured_L_leg_001__A005",
+    "choreography1_injured_L_leg_001__A005_M",
+    "choreography1_injured_L_leg_001__A006",
+    "choreography1_injured_L_leg_001__A006_M",
+    "choreography1_injured_L_leg_001__A008",
+    "choreography1_injured_L_leg_001__A008_M",
+    "choreography1_injured_R_leg_001__A005",
+    "choreography1_injured_R_leg_001__A005_M",
+    "choreography1_injured_R_leg_001__A006",
+    "choreography1_injured_R_leg_001__A006_M",
+    "choreography1_injured_R_leg_001__A008",
+    "choreography1_injured_R_leg_001__A008_M",
+    "choreography1_relax_001__A005",
+    "choreography1_relax_001__A005_M",
+    "choreography1_relax_001__A006",
+    "choreography1_relax_001__A006_M",
+    "crawl_ff_loop_225_003__A131",
+    "crawl_ff_loop_225_003__A131_M",
+    "crawl_ff_loop_315_R_002__A218",
+    "crawl_ff_loop_315_R_002__A218_M",
+    "crawl_ff_start_315_R_001__A233",
+    "crawl_ff_start_315_R_001__A233_M",
+    "crawl_ff_start_315_R_002__A233",
+    "crawl_ff_start_315_R_002__A233_M",
+    "crawl_ff_start_315_R_003__A229",
+    "crawl_ff_start_315_R_003__A229_M",
+    "crawl_ff_start_360_R_001__A216",
+    "crawl_ff_start_360_R_001__A216_M",
+    "crossed_legs_R_001__A431",
+    "crossed_legs_R_001__A431_M",
+    "dance_hiphop_knock_heel_R_fast_002__A318",
+    "dance_hiphop_knock_heel_R_fast_002__A318_M",
+    "dance_hiphop_locking_sequence_down_R_001__A319",
+    "dance_hiphop_locking_sequence_down_R_001__A319_M",
+    "dancing_routine_V001_001__A214",
+    "dancing_routine_V001_001__A214_M",
+    "dancing_routine_V001_001__A215",
+    "dancing_routine_V001_001__A215_M",
+    "dancing_routine_V001_001__A216",
+    "dancing_routine_V001_001__A216_M",
+    "dancing_routine_V001_001__A217",
+    "dancing_routine_V001_001__A217_M",
+    "dancing_routine_V001_001__A218",
+    "dancing_routine_V001_001__A218_M",
+    "dejection_R_001__A429",
+    "dejection_R_001__A429_M",
+    "dejection_R_001__A430",
+    "dejection_R_001__A430_M",
+    "dejection_R_001__A432",
+    "dejection_R_001__A432_M",
+    "desperate_prayer_R_001__A432",
+    "desperate_prayer_R_001__A432_M",
+    "dozing_cross_legged_R_001__A429",
+    "dozing_cross_legged_R_001__A429_M",
+    "dozing_cross_legged_R_001__A430",
+    "dozing_cross_legged_R_001__A430_M",
+    "dozing_cross_legged_R_001__A432",
+    "dozing_cross_legged_R_001__A432_M",
+    "extreme_repentance_R_001__A432",
+    "extreme_repentance_R_001__A432_M",
+    "extreme_repentance_R_001__A551",
+    "extreme_repentance_R_001__A551_M",
+    "faint_R_001__A459",
+    "faint_R_001__A459_M",
+    "faint_stand_up_lying_R_001__A492",
+    "faint_stand_up_lying_R_001__A492_M",
+    "faint_stand_up_lying_R_001__A493",
+    "faint_stand_up_lying_R_001__A493_M",
+    "faint_stand_up_lying_R_001__A494",
+    "faint_stand_up_lying_R_001__A494_M",
+    "faint_stand_up_lying_puke_walk_ff_180_R_001__A472",
+    "faint_stand_up_lying_puke_walk_ff_180_R_001__A472_M",
+    "faint_stand_up_lying_puke_walk_ff_180_R_001__A475",
+    "faint_stand_up_lying_puke_walk_ff_180_R_001__A475_M",
+    "faint_stand_up_lying_side_R_001__A493",
+    "faint_stand_up_lying_side_R_001__A493_M",
+    "fall_spin_in_air_R_001__A304",
+    "fall_spin_in_air_R_001__A304_M",
+    "fetal_position_R_001__A430",
+    "fetal_position_R_001__A430_M",
+    "fetal_position_R_001__A432",
+    "fetal_position_R_001__A432_M",
+    "fetal_position_R_002__A432",
+    "fetal_position_R_002__A432_M",
+    "fire_in_the_hole_180_R_002__A475",
+    "fire_in_the_hole_180_R_002__A475_M",
+    "flip_180_R_001__A416",
+    "flip_180_R_001__A416_M",
+    "flip_180_R_002__A415",
+    "flip_180_R_002__A415_M",
+    "flip_180_R_004__A415",
+    "flip_180_R_004__A415_M",
+    "flip_180_R_006__A415",
+    "flip_180_R_006__A415_M",
+    "flip_180_R_007__A416",
+    "flip_180_R_007__A416_M",
+    "flip_360_hero_landing_001__A304",
+    "flip_360_hero_landing_001__A304_M",
+    "flip_360_hero_landing_003__A304",
+    "flip_360_hero_landing_003__A304_M",
+    "flip_from_wall_104__A304",
+    "flip_from_wall_104__A304_M",
+    "flying_superman_R_001__A533",
+    "flying_superman_R_001__A533_M",
+    "flying_superman_R_003__A533",
+    "flying_superman_R_003__A533_M",
+    "flying_wings_R_001__A533",
+    "flying_wings_R_001__A533_M",
+    "flying_wings_R_002__A533",
+    "flying_wings_R_002__A533_M",
+    "grovel_for_mercy_R_001__A429",
+    "grovel_for_mercy_R_001__A429_M",
+    "grovel_for_mercy_R_001__A430",
+    "grovel_for_mercy_R_001__A430_M",
+    "grovel_for_mercy_R_001__A432",
+    "grovel_for_mercy_R_001__A432_M",
+    "hook_jump_off_wall_R_001__A304",
+    "hook_jump_off_wall_R_001__A304_M",
+    "hook_jump_off_wall_R_002__A304",
+    "hook_jump_off_wall_R_002__A304_M",
+    "hook_jump_off_wall_R_003__A304",
+    "hook_jump_off_wall_R_003__A304_M",
+    "hook_jump_off_wall_R_101__A305",
+    "hook_jump_off_wall_R_101__A305_M",
+    "hook_jump_off_wall_R_102__A305",
+    "hook_jump_off_wall_R_102__A305_M",
+    "hook_jump_off_wall_R_103__A305",
+    "hook_jump_off_wall_R_103__A305_M",
+    "idle_crawl_start_002__A233",
+    "idle_crawl_start_002__A233_M",
+    "idle_crawl_start_003__A218",
+    "idle_crawl_start_003__A218_M",
+    "idle_crawl_start_003__A233",
+    "idle_crawl_start_003__A233_M",
+    "idle_crawl_stop_001__A218",
+    "idle_crawl_stop_001__A218_M",
+    "idle_crawl_stop_001__A233",
+    "idle_crawl_stop_001__A233_M",
+    "idle_crawl_stop_002__A126",
+    "idle_crawl_stop_002__A126_M",
+    "idle_crawl_stop_002__A127",
+    "idle_crawl_stop_002__A127_M",
+    "idle_crawl_stop_002__A218",
+    "idle_crawl_stop_002__A218_M",
+    "idle_crawl_stop_002__A233",
+    "idle_crawl_stop_002__A233_M",
+    "idle_crawl_stop_003__A126",
+    "idle_crawl_stop_003__A126_M",
+    "idle_crawl_stop_003__A127",
+    "idle_crawl_stop_003__A127_M",
+    "idle_crawl_stop_003__A218",
+    "idle_crawl_stop_003__A218_M",
+    "idle_crawl_stop_003__A233",
+    "idle_crawl_stop_003__A233_M",
+    "idle_crawl_stop_004__A127",
+    "idle_crawl_stop_004__A127_M",
+    "idle_to_crawl_idle_looking_around_up_wave_right_hand_180_R_002__A473",
+    "idle_to_crawl_idle_looking_around_up_wave_right_hand_180_R_002__A473_M",
+    "idle_to_crawl_idle_looking_around_up_wave_right_hand_180_R_002__A475",
+    "idle_to_crawl_idle_looking_around_up_wave_right_hand_180_R_002__A475_M",
+    "idle_to_on_all_fours_idle_001__A331",
+    "idle_to_on_all_fours_idle_001__A331_M",
+    "injured_torso_stoop_down_003__A057",
+    "injured_torso_stoop_down_003__A057_M",
+    "jump_off_50cm_001__A415",
+    "jump_off_50cm_001__A415_M",
+    "jump_off_50cm_001__A416",
+    "jump_off_50cm_001__A416_M",
+    "jump_off_50cm_002__A415",
+    "jump_off_50cm_002__A415_M",
+    "jump_off_50cm_002__A416",
+    "jump_off_50cm_002__A416_M",
+    "jump_off_50cm_003__A415",
+    "jump_off_50cm_003__A415_M",
+    "jump_off_50cm_003__A416",
+    "jump_off_50cm_003__A416_M",
+    "jump_off_50cm_R_001__A415",
+    "jump_off_50cm_R_001__A415_M",
+    "jump_off_50cm_R_001__A416",
+    "jump_off_50cm_R_001__A416_M",
+    "jump_off_50cm_R_002__A415",
+    "jump_off_50cm_R_002__A415_M",
+    "jump_off_50cm_R_002__A416",
+    "jump_off_50cm_R_002__A416_M",
+    "jump_off_50cm_R_003__A415",
+    "jump_off_50cm_R_003__A415_M",
+    "jump_off_50cm_R_003__A416",
+    "jump_off_50cm_R_003__A416_M",
+    "jump_off_front_50cm_001__A415",
+    "jump_off_front_50cm_001__A415_M",
+    "jump_off_front_50cm_001__A416",
+    "jump_off_front_50cm_001__A416_M",
+    "jump_off_front_50cm_002__A415",
+    "jump_off_front_50cm_002__A415_M",
+    "jump_off_front_50cm_002__A416",
+    "jump_off_front_50cm_002__A416_M",
+    "jump_off_front_50cm_003__A415",
+    "jump_off_front_50cm_003__A415_M",
+    "jump_off_front_50cm_003__A416",
+    "jump_off_front_50cm_003__A416_M",
+    "jump_off_front_50cm_R_001__A415",
+    "jump_off_front_50cm_R_001__A415_M",
+    "jump_off_front_50cm_R_001__A416",
+    "jump_off_front_50cm_R_001__A416_M",
+    "jump_off_front_50cm_R_002__A415",
+    "jump_off_front_50cm_R_002__A415_M",
+    "jump_off_front_50cm_R_002__A416",
+    "jump_off_front_50cm_R_002__A416_M",
+    "jump_off_front_50cm_R_003__A415",
+    "jump_off_front_50cm_R_003__A415_M",
+    "jump_off_front_50cm_R_003__A416",
+    "jump_off_front_50cm_R_003__A416_M",
+    "jump_on_50cm_001__A415",
+    "jump_on_50cm_001__A415_M",
+    "jump_on_50cm_001__A416",
+    "jump_on_50cm_001__A416_M",
+    "jump_on_50cm_002__A415",
+    "jump_on_50cm_002__A415_M",
+    "jump_on_50cm_002__A416",
+    "jump_on_50cm_002__A416_M",
+    "jump_on_50cm_003__A415",
+    "jump_on_50cm_003__A415_M",
+    "jump_on_50cm_003__A416",
+    "jump_on_50cm_003__A416_M",
+    "jump_on_50cm_R_001__A415",
+    "jump_on_50cm_R_001__A415_M",
+    "jump_on_50cm_R_002__A415",
+    "jump_on_50cm_R_002__A415_M",
+    "jump_on_50cm_R_002__A416",
+    "jump_on_50cm_R_002__A416_M",
+    "jump_on_50cm_R_003__A415",
+    "jump_on_50cm_R_003__A415_M",
+    "jump_on_50cm_R_003__A416",
+    "jump_on_50cm_R_003__A416_M",
+    "kneeling_loop_001__A063",
+    "kneeling_loop_001__A063_M",
+    "kneeling_loop_001__A064",
+    "kneeling_loop_001__A064_M",
+    "kneeling_loop_002__A063",
+    "kneeling_loop_002__A063_M",
+    "kneeling_loop_002__A064",
+    "kneeling_loop_002__A064_M",
+    "kneeling_loop_003__A062",
+    "kneeling_loop_003__A062_M",
+    "kneeling_loop_003__A063",
+    "kneeling_loop_003__A063_M",
+    "kneeling_loop_003__A064",
+    "kneeling_loop_003__A064_M",
+    "kneeling_start_002__A032",
+    "kneeling_start_002__A032_M",
+    "kneeling_start_002__A035",
+    "kneeling_start_002__A035_M",
+    "kneeling_start_004__A035",
+    "kneeling_start_004__A035_M",
+    "kneeling_start_005__A035",
+    "kneeling_start_005__A035_M",
+    "kneeling_start_101__A062",
+    "kneeling_start_101__A062_M",
+    "kneeling_start_103__A062",
+    "kneeling_start_103__A062_M",
+    "kneeling_start_R_002__A244",
+    "kneeling_start_R_002__A244_M",
+    "lamenting_002__A101",
+    "lamenting_002__A101_M",
+    "leaning_idle_001__A246",
+    "leaning_idle_001__A246_M",
+    "leaning_idle_002__A245",
+    "leaning_idle_002__A245_M",
+    "leaning_idle_003__A246",
+    "leaning_idle_003__A246_M",
+    "leaning_idle_003__A248",
+    "leaning_idle_003__A248_M",
+    "medium_heavy_two_hands_right_side_low_to_behind_low_R_001__A521",
+    "medium_heavy_two_hands_right_side_low_to_behind_low_R_001__A521_M",
+    "medium_light_two_hands_behind_low_to_behind_low_R_001__A527",
+    "medium_light_two_hands_behind_low_to_behind_low_R_001__A527_M",
+    "mohak_idle_start_101__A122",
+    "mohak_idle_start_101__A122_M",
+    "mohak_idle_start_102__A122",
+    "mohak_idle_start_102__A122_M",
+    "mohak_idle_start_103__A122",
+    "mohak_idle_start_103__A122_M",
+    "mohak_start_001__A035",
+    "mohak_start_001__A035_M",
+    "neutral_dancecard_object_interact_003__A538",
+    "neutral_dancecard_object_interact_003__A538_M",
+    "neutral_dancecard_object_interact_003__A539",
+    "neutral_dancecard_object_interact_003__A539_M",
+    "neutral_dancecard_object_interact_003__A540",
+    "neutral_dancecard_object_interact_003__A540_M",
+    "neutral_dancecard_object_interact_003__A541",
+    "neutral_dancecard_object_interact_003__A541_M",
+    "neutral_dancecard_object_interact_004__A538",
+    "neutral_dancecard_object_interact_004__A538_M",
+    "push_up_loop_001__A359",
+    "push_up_loop_001__A359_M",
+    "push_up_loop_001__A361",
+    "push_up_loop_001__A361_M",
+    "push_up_loop_002__A361",
+    "push_up_loop_002__A361_M",
+    "push_up_loop_003__A359",
+    "push_up_loop_003__A359_M",
+    "rest_R_001__A429",
+    "rest_R_001__A429_M",
+    "rest_R_001__A430",
+    "rest_R_001__A430_M",
+    "rest_R_001__A432",
+    "rest_R_001__A432_M",
+    "spread_out_R_001__A428",
+    "spread_out_R_001__A428_M",
+    "spread_out_R_001__A429",
+    "spread_out_R_001__A429_M",
+    "spread_out_R_001__A430",
+    "spread_out_R_001__A430_M",
+    "spread_out_R_001__A432",
+    "spread_out_R_001__A432_M",
+    "stand_up_lying_R_002__A475",
+    "stand_up_lying_R_002__A475_M",
+    "stand_up_lying_side_R_002__A472",
+    "stand_up_lying_side_R_002__A472_M",
+    "stand_up_lying_side_R_002__A475",
+    "stand_up_lying_side_R_002__A475_M",
+    "stand_up_lying_stomach_R_002__A473",
+    "stand_up_lying_stomach_R_002__A473_M",
+    "stand_up_lying_stomach_R_002__A475",
+    "stand_up_lying_stomach_R_002__A475_M",
+    "swimming_breaststroke_R_002__A533",
+    "swimming_breaststroke_R_002__A533_M",
+    "swimming_freestyle_R_002__A533",
+    "swimming_freestyle_R_002__A533_M",
+    "toxic_gas_death_side_R_001__A469",
+    "toxic_gas_death_side_R_001__A469_M",
+    "turn_crawl_270_R_001__A214",
+    "turn_crawl_270_R_001__A214_M",
+    "turn_crawl_270_R_001__A215",
+    "turn_crawl_270_R_001__A215_M"
+  ],
+  "dropped_jump_clips": [
+    {
+      "source_clip_id": 11803,
+      "clip_id": "confusion_003__A036",
+      "reason": "joint_jump_gt_pi"
+    },
+    {
+      "source_clip_id": 36340,
+      "clip_id": "horse_riding_R_002__A117",
+      "reason": "joint_jump_gt_pi"
+    },
+    {
+      "source_clip_id": 101545,
+      "clip_id": "reaching_up_R_001__A117",
+      "reason": "joint_jump_gt_pi"
+    },
+    {
+      "source_clip_id": 125100,
+      "clip_id": "walk_hands_on_back_loop_001__A034",
+      "reason": "joint_jump_gt_pi"
+    },
+    {
+      "source_clip_id": 125101,
+      "clip_id": "walk_hands_on_back_loop_001__A034_M",
+      "reason": "joint_jump_gt_pi"
+    }
+  ],
+  "entries": [
+    {
+      "packed_index": 1904,
+      "source_clip_id": 1904,
+      "clip_id": "balled_up_R_001__A428",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 1905,
+      "source_clip_id": 1905,
+      "clip_id": "balled_up_R_001__A428_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 5322,
+      "source_clip_id": 5322,
+      "clip_id": "body_search_002__A054",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 5323,
+      "source_clip_id": 5323,
+      "clip_id": "body_search_002__A054_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 5328,
+      "source_clip_id": 5328,
+      "clip_id": "body_search_002__A058",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 5329,
+      "source_clip_id": 5329,
+      "clip_id": "body_search_002__A058_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 5394,
+      "source_clip_id": 5394,
+      "clip_id": "body_search_003__A058",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 5395,
+      "source_clip_id": 5395,
+      "clip_id": "body_search_003__A058_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 5458,
+      "source_clip_id": 5458,
+      "clip_id": "body_search_004__A054",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 5459,
+      "source_clip_id": 5459,
+      "clip_id": "body_search_004__A054_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 5464,
+      "source_clip_id": 5464,
+      "clip_id": "body_search_004__A058",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 5465,
+      "source_clip_id": 5465,
+      "clip_id": "body_search_004__A058_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 5476,
+      "source_clip_id": 5476,
+      "clip_id": "body_search_004__A099",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 5477,
+      "source_clip_id": 5477,
+      "clip_id": "body_search_004__A099_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 10427,
+      "source_clip_id": 10427,
+      "clip_id": "choreography1_injured_L_leg_001__A005",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10428,
+      "source_clip_id": 10428,
+      "clip_id": "choreography1_injured_L_leg_001__A005_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10429,
+      "source_clip_id": 10429,
+      "clip_id": "choreography1_injured_L_leg_001__A006",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10430,
+      "source_clip_id": 10430,
+      "clip_id": "choreography1_injured_L_leg_001__A006_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10431,
+      "source_clip_id": 10431,
+      "clip_id": "choreography1_injured_L_leg_001__A008",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10432,
+      "source_clip_id": 10432,
+      "clip_id": "choreography1_injured_L_leg_001__A008_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10433,
+      "source_clip_id": 10433,
+      "clip_id": "choreography1_injured_R_leg_001__A005",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10434,
+      "source_clip_id": 10434,
+      "clip_id": "choreography1_injured_R_leg_001__A005_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10435,
+      "source_clip_id": 10435,
+      "clip_id": "choreography1_injured_R_leg_001__A006",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10436,
+      "source_clip_id": 10436,
+      "clip_id": "choreography1_injured_R_leg_001__A006_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10437,
+      "source_clip_id": 10437,
+      "clip_id": "choreography1_injured_R_leg_001__A008",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10438,
+      "source_clip_id": 10438,
+      "clip_id": "choreography1_injured_R_leg_001__A008_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10439,
+      "source_clip_id": 10439,
+      "clip_id": "choreography1_relax_001__A005",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10440,
+      "source_clip_id": 10440,
+      "clip_id": "choreography1_relax_001__A005_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10441,
+      "source_clip_id": 10441,
+      "clip_id": "choreography1_relax_001__A006",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 10442,
+      "source_clip_id": 10442,
+      "clip_id": "choreography1_relax_001__A006_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 12188,
+      "source_clip_id": 12189,
+      "clip_id": "crawl_ff_loop_225_003__A131",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 12189,
+      "source_clip_id": 12190,
+      "clip_id": "crawl_ff_loop_225_003__A131_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 12382,
+      "source_clip_id": 12383,
+      "clip_id": "crawl_ff_loop_315_R_002__A218",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 12383,
+      "source_clip_id": 12384,
+      "clip_id": "crawl_ff_loop_315_R_002__A218_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 12796,
+      "source_clip_id": 12797,
+      "clip_id": "crawl_ff_start_315_R_001__A233",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 12797,
+      "source_clip_id": 12798,
+      "clip_id": "crawl_ff_start_315_R_001__A233_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 12816,
+      "source_clip_id": 12817,
+      "clip_id": "crawl_ff_start_315_R_002__A233",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 12817,
+      "source_clip_id": 12818,
+      "clip_id": "crawl_ff_start_315_R_002__A233_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 12828,
+      "source_clip_id": 12829,
+      "clip_id": "crawl_ff_start_315_R_003__A229",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 12829,
+      "source_clip_id": 12830,
+      "clip_id": "crawl_ff_start_315_R_003__A229_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 12868,
+      "source_clip_id": 12869,
+      "clip_id": "crawl_ff_start_360_R_001__A216",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 12869,
+      "source_clip_id": 12870,
+      "clip_id": "crawl_ff_start_360_R_001__A216_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 13370,
+      "source_clip_id": 13371,
+      "clip_id": "crossed_legs_R_001__A431",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 13371,
+      "source_clip_id": 13372,
+      "clip_id": "crossed_legs_R_001__A431_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 19240,
+      "source_clip_id": 19241,
+      "clip_id": "dance_hiphop_knock_heel_R_fast_002__A318",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 19241,
+      "source_clip_id": 19242,
+      "clip_id": "dance_hiphop_knock_heel_R_fast_002__A318_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 19382,
+      "source_clip_id": 19383,
+      "clip_id": "dance_hiphop_locking_sequence_down_R_001__A319",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 19383,
+      "source_clip_id": 19384,
+      "clip_id": "dance_hiphop_locking_sequence_down_R_001__A319_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 26565,
+      "source_clip_id": 26566,
+      "clip_id": "dancing_routine_V001_001__A214",
+      "category": "elevated_terrain",
+      "reason": "elevated_stage_45cm"
+    },
+    {
+      "packed_index": 26566,
+      "source_clip_id": 26567,
+      "clip_id": "dancing_routine_V001_001__A214_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_stage_45cm"
+    },
+    {
+      "packed_index": 26567,
+      "source_clip_id": 26568,
+      "clip_id": "dancing_routine_V001_001__A215",
+      "category": "elevated_terrain",
+      "reason": "elevated_stage_45cm"
+    },
+    {
+      "packed_index": 26568,
+      "source_clip_id": 26569,
+      "clip_id": "dancing_routine_V001_001__A215_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_stage_45cm"
+    },
+    {
+      "packed_index": 26569,
+      "source_clip_id": 26570,
+      "clip_id": "dancing_routine_V001_001__A216",
+      "category": "elevated_terrain",
+      "reason": "elevated_stage_45cm"
+    },
+    {
+      "packed_index": 26570,
+      "source_clip_id": 26571,
+      "clip_id": "dancing_routine_V001_001__A216_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_stage_45cm"
+    },
+    {
+      "packed_index": 26571,
+      "source_clip_id": 26572,
+      "clip_id": "dancing_routine_V001_001__A217",
+      "category": "elevated_terrain",
+      "reason": "elevated_stage_45cm"
+    },
+    {
+      "packed_index": 26572,
+      "source_clip_id": 26573,
+      "clip_id": "dancing_routine_V001_001__A217_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_stage_45cm"
+    },
+    {
+      "packed_index": 26573,
+      "source_clip_id": 26574,
+      "clip_id": "dancing_routine_V001_001__A218",
+      "category": "elevated_terrain",
+      "reason": "elevated_stage_45cm"
+    },
+    {
+      "packed_index": 26574,
+      "source_clip_id": 26575,
+      "clip_id": "dancing_routine_V001_001__A218_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_stage_45cm"
+    },
+    {
+      "packed_index": 29349,
+      "source_clip_id": 29350,
+      "clip_id": "dejection_R_001__A429",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 29350,
+      "source_clip_id": 29351,
+      "clip_id": "dejection_R_001__A429_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 29351,
+      "source_clip_id": 29352,
+      "clip_id": "dejection_R_001__A430",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 29352,
+      "source_clip_id": 29353,
+      "clip_id": "dejection_R_001__A430_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 29355,
+      "source_clip_id": 29356,
+      "clip_id": "dejection_R_001__A432",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 29356,
+      "source_clip_id": 29357,
+      "clip_id": "dejection_R_001__A432_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 29365,
+      "source_clip_id": 29366,
+      "clip_id": "desperate_prayer_R_001__A432",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 29366,
+      "source_clip_id": 29367,
+      "clip_id": "desperate_prayer_R_001__A432_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 30333,
+      "source_clip_id": 30334,
+      "clip_id": "dozing_cross_legged_R_001__A429",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 30334,
+      "source_clip_id": 30335,
+      "clip_id": "dozing_cross_legged_R_001__A429_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 30335,
+      "source_clip_id": 30336,
+      "clip_id": "dozing_cross_legged_R_001__A430",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 30336,
+      "source_clip_id": 30337,
+      "clip_id": "dozing_cross_legged_R_001__A430_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 30339,
+      "source_clip_id": 30340,
+      "clip_id": "dozing_cross_legged_R_001__A432",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 30340,
+      "source_clip_id": 30341,
+      "clip_id": "dozing_cross_legged_R_001__A432_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32543,
+      "source_clip_id": 32544,
+      "clip_id": "extreme_repentance_R_001__A432",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32544,
+      "source_clip_id": 32545,
+      "clip_id": "extreme_repentance_R_001__A432_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32551,
+      "source_clip_id": 32552,
+      "clip_id": "extreme_repentance_R_001__A551",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32552,
+      "source_clip_id": 32553,
+      "clip_id": "extreme_repentance_R_001__A551_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 32561,
+      "source_clip_id": 32562,
+      "clip_id": "faint_R_001__A459",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32562,
+      "source_clip_id": 32563,
+      "clip_id": "faint_R_001__A459_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32571,
+      "source_clip_id": 32572,
+      "clip_id": "faint_stand_up_lying_R_001__A492",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32572,
+      "source_clip_id": 32573,
+      "clip_id": "faint_stand_up_lying_R_001__A492_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32573,
+      "source_clip_id": 32574,
+      "clip_id": "faint_stand_up_lying_R_001__A493",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32574,
+      "source_clip_id": 32575,
+      "clip_id": "faint_stand_up_lying_R_001__A493_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32575,
+      "source_clip_id": 32576,
+      "clip_id": "faint_stand_up_lying_R_001__A494",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32576,
+      "source_clip_id": 32577,
+      "clip_id": "faint_stand_up_lying_R_001__A494_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32579,
+      "source_clip_id": 32580,
+      "clip_id": "faint_stand_up_lying_puke_walk_ff_180_R_001__A472",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32580,
+      "source_clip_id": 32581,
+      "clip_id": "faint_stand_up_lying_puke_walk_ff_180_R_001__A472_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32585,
+      "source_clip_id": 32586,
+      "clip_id": "faint_stand_up_lying_puke_walk_ff_180_R_001__A475",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32586,
+      "source_clip_id": 32587,
+      "clip_id": "faint_stand_up_lying_puke_walk_ff_180_R_001__A475_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32589,
+      "source_clip_id": 32590,
+      "clip_id": "faint_stand_up_lying_side_R_001__A493",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32590,
+      "source_clip_id": 32591,
+      "clip_id": "faint_stand_up_lying_side_R_001__A493_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32603,
+      "source_clip_id": 32604,
+      "clip_id": "fall_spin_in_air_R_001__A304",
+      "category": "ground_contact_penetration",
+      "reason": "ground_foot_penetration"
+    },
+    {
+      "packed_index": 32604,
+      "source_clip_id": 32605,
+      "clip_id": "fall_spin_in_air_R_001__A304_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_foot_penetration"
+    },
+    {
+      "packed_index": 32667,
+      "source_clip_id": 32668,
+      "clip_id": "fetal_position_R_001__A430",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32668,
+      "source_clip_id": 32669,
+      "clip_id": "fetal_position_R_001__A430_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32671,
+      "source_clip_id": 32672,
+      "clip_id": "fetal_position_R_001__A432",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32672,
+      "source_clip_id": 32673,
+      "clip_id": "fetal_position_R_001__A432_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32681,
+      "source_clip_id": 32682,
+      "clip_id": "fetal_position_R_002__A432",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32682,
+      "source_clip_id": 32683,
+      "clip_id": "fetal_position_R_002__A432_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32699,
+      "source_clip_id": 32700,
+      "clip_id": "fire_in_the_hole_180_R_002__A475",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 32700,
+      "source_clip_id": 32701,
+      "clip_id": "fire_in_the_hole_180_R_002__A475_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 33223,
+      "source_clip_id": 33224,
+      "clip_id": "flip_180_R_001__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_landing_mat_10cm"
+    },
+    {
+      "packed_index": 33224,
+      "source_clip_id": 33225,
+      "clip_id": "flip_180_R_001__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_landing_mat_10cm"
+    },
+    {
+      "packed_index": 33227,
+      "source_clip_id": 33228,
+      "clip_id": "flip_180_R_002__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_landing_mat_10cm"
+    },
+    {
+      "packed_index": 33228,
+      "source_clip_id": 33229,
+      "clip_id": "flip_180_R_002__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_landing_mat_10cm"
+    },
+    {
+      "packed_index": 33231,
+      "source_clip_id": 33232,
+      "clip_id": "flip_180_R_004__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_landing_mat_10cm"
+    },
+    {
+      "packed_index": 33232,
+      "source_clip_id": 33233,
+      "clip_id": "flip_180_R_004__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_landing_mat_10cm"
+    },
+    {
+      "packed_index": 33237,
+      "source_clip_id": 33238,
+      "clip_id": "flip_180_R_006__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_landing_mat_10cm"
+    },
+    {
+      "packed_index": 33238,
+      "source_clip_id": 33239,
+      "clip_id": "flip_180_R_006__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_landing_mat_10cm"
+    },
+    {
+      "packed_index": 33239,
+      "source_clip_id": 33240,
+      "clip_id": "flip_180_R_007__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_landing_mat_10cm"
+    },
+    {
+      "packed_index": 33240,
+      "source_clip_id": 33241,
+      "clip_id": "flip_180_R_007__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_landing_mat_10cm"
+    },
+    {
+      "packed_index": 33265,
+      "source_clip_id": 33266,
+      "clip_id": "flip_360_hero_landing_001__A304",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 33266,
+      "source_clip_id": 33267,
+      "clip_id": "flip_360_hero_landing_001__A304_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 33269,
+      "source_clip_id": 33270,
+      "clip_id": "flip_360_hero_landing_003__A304",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 33270,
+      "source_clip_id": 33271,
+      "clip_id": "flip_360_hero_landing_003__A304_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 33271,
+      "source_clip_id": 33272,
+      "clip_id": "flip_from_wall_104__A304",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 33272,
+      "source_clip_id": 33273,
+      "clip_id": "flip_from_wall_104__A304_M",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 33273,
+      "source_clip_id": 33274,
+      "clip_id": "flying_superman_R_001__A533",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_flying"
+    },
+    {
+      "packed_index": 33274,
+      "source_clip_id": 33275,
+      "clip_id": "flying_superman_R_001__A533_M",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_flying"
+    },
+    {
+      "packed_index": 33275,
+      "source_clip_id": 33276,
+      "clip_id": "flying_superman_R_003__A533",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_flying"
+    },
+    {
+      "packed_index": 33276,
+      "source_clip_id": 33277,
+      "clip_id": "flying_superman_R_003__A533_M",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_flying"
+    },
+    {
+      "packed_index": 33277,
+      "source_clip_id": 33278,
+      "clip_id": "flying_wings_R_001__A533",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_flying"
+    },
+    {
+      "packed_index": 33278,
+      "source_clip_id": 33279,
+      "clip_id": "flying_wings_R_001__A533_M",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_flying"
+    },
+    {
+      "packed_index": 33279,
+      "source_clip_id": 33280,
+      "clip_id": "flying_wings_R_002__A533",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_flying"
+    },
+    {
+      "packed_index": 33280,
+      "source_clip_id": 33281,
+      "clip_id": "flying_wings_R_002__A533_M",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_flying"
+    },
+    {
+      "packed_index": 34105,
+      "source_clip_id": 34106,
+      "clip_id": "grovel_for_mercy_R_001__A429",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 34106,
+      "source_clip_id": 34107,
+      "clip_id": "grovel_for_mercy_R_001__A429_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 34107,
+      "source_clip_id": 34108,
+      "clip_id": "grovel_for_mercy_R_001__A430",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 34108,
+      "source_clip_id": 34109,
+      "clip_id": "grovel_for_mercy_R_001__A430_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 34111,
+      "source_clip_id": 34112,
+      "clip_id": "grovel_for_mercy_R_001__A432",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 34112,
+      "source_clip_id": 34113,
+      "clip_id": "grovel_for_mercy_R_001__A432_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 36251,
+      "source_clip_id": 36252,
+      "clip_id": "hook_jump_off_wall_R_001__A304",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 36252,
+      "source_clip_id": 36253,
+      "clip_id": "hook_jump_off_wall_R_001__A304_M",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 36253,
+      "source_clip_id": 36254,
+      "clip_id": "hook_jump_off_wall_R_002__A304",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 36254,
+      "source_clip_id": 36255,
+      "clip_id": "hook_jump_off_wall_R_002__A304_M",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 36255,
+      "source_clip_id": 36256,
+      "clip_id": "hook_jump_off_wall_R_003__A304",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 36256,
+      "source_clip_id": 36257,
+      "clip_id": "hook_jump_off_wall_R_003__A304_M",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 36257,
+      "source_clip_id": 36258,
+      "clip_id": "hook_jump_off_wall_R_101__A305",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 36258,
+      "source_clip_id": 36259,
+      "clip_id": "hook_jump_off_wall_R_101__A305_M",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 36259,
+      "source_clip_id": 36260,
+      "clip_id": "hook_jump_off_wall_R_102__A305",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 36260,
+      "source_clip_id": 36261,
+      "clip_id": "hook_jump_off_wall_R_102__A305_M",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 36261,
+      "source_clip_id": 36262,
+      "clip_id": "hook_jump_off_wall_R_103__A305",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 36262,
+      "source_clip_id": 36263,
+      "clip_id": "hook_jump_off_wall_R_103__A305_M",
+      "category": "elevated_terrain",
+      "reason": "vertical_wall_contact"
+    },
+    {
+      "packed_index": 37734,
+      "source_clip_id": 37736,
+      "clip_id": "idle_crawl_start_002__A233",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37735,
+      "source_clip_id": 37737,
+      "clip_id": "idle_crawl_start_002__A233_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 37752,
+      "source_clip_id": 37754,
+      "clip_id": "idle_crawl_start_003__A218",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37753,
+      "source_clip_id": 37755,
+      "clip_id": "idle_crawl_start_003__A218_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 37762,
+      "source_clip_id": 37764,
+      "clip_id": "idle_crawl_start_003__A233",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37763,
+      "source_clip_id": 37765,
+      "clip_id": "idle_crawl_start_003__A233_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37802,
+      "source_clip_id": 37804,
+      "clip_id": "idle_crawl_stop_001__A218",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37803,
+      "source_clip_id": 37805,
+      "clip_id": "idle_crawl_stop_001__A218_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37812,
+      "source_clip_id": 37814,
+      "clip_id": "idle_crawl_stop_001__A233",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37813,
+      "source_clip_id": 37815,
+      "clip_id": "idle_crawl_stop_001__A233_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37816,
+      "source_clip_id": 37818,
+      "clip_id": "idle_crawl_stop_002__A126",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37817,
+      "source_clip_id": 37819,
+      "clip_id": "idle_crawl_stop_002__A126_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37818,
+      "source_clip_id": 37820,
+      "clip_id": "idle_crawl_stop_002__A127",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37819,
+      "source_clip_id": 37821,
+      "clip_id": "idle_crawl_stop_002__A127_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37832,
+      "source_clip_id": 37834,
+      "clip_id": "idle_crawl_stop_002__A218",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37833,
+      "source_clip_id": 37835,
+      "clip_id": "idle_crawl_stop_002__A218_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37842,
+      "source_clip_id": 37844,
+      "clip_id": "idle_crawl_stop_002__A233",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37843,
+      "source_clip_id": 37845,
+      "clip_id": "idle_crawl_stop_002__A233_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37846,
+      "source_clip_id": 37848,
+      "clip_id": "idle_crawl_stop_003__A126",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37847,
+      "source_clip_id": 37849,
+      "clip_id": "idle_crawl_stop_003__A126_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37848,
+      "source_clip_id": 37850,
+      "clip_id": "idle_crawl_stop_003__A127",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37849,
+      "source_clip_id": 37851,
+      "clip_id": "idle_crawl_stop_003__A127_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37862,
+      "source_clip_id": 37864,
+      "clip_id": "idle_crawl_stop_003__A218",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37863,
+      "source_clip_id": 37865,
+      "clip_id": "idle_crawl_stop_003__A218_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37872,
+      "source_clip_id": 37874,
+      "clip_id": "idle_crawl_stop_003__A233",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37873,
+      "source_clip_id": 37875,
+      "clip_id": "idle_crawl_stop_003__A233_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37878,
+      "source_clip_id": 37880,
+      "clip_id": "idle_crawl_stop_004__A127",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 37879,
+      "source_clip_id": 37881,
+      "clip_id": "idle_crawl_stop_004__A127_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 40654,
+      "source_clip_id": 40656,
+      "clip_id": "idle_to_crawl_idle_looking_around_up_wave_right_hand_180_R_002__A473",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 40655,
+      "source_clip_id": 40657,
+      "clip_id": "idle_to_crawl_idle_looking_around_up_wave_right_hand_180_R_002__A473_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 40658,
+      "source_clip_id": 40660,
+      "clip_id": "idle_to_crawl_idle_looking_around_up_wave_right_hand_180_R_002__A475",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 40659,
+      "source_clip_id": 40661,
+      "clip_id": "idle_to_crawl_idle_looking_around_up_wave_right_hand_180_R_002__A475_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 41006,
+      "source_clip_id": 41008,
+      "clip_id": "idle_to_on_all_fours_idle_001__A331",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 41007,
+      "source_clip_id": 41009,
+      "clip_id": "idle_to_on_all_fours_idle_001__A331_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 50244,
+      "source_clip_id": 50246,
+      "clip_id": "injured_torso_stoop_down_003__A057",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 50245,
+      "source_clip_id": 50247,
+      "clip_id": "injured_torso_stoop_down_003__A057_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 76442,
+      "source_clip_id": 76444,
+      "clip_id": "jump_off_50cm_001__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76443,
+      "source_clip_id": 76445,
+      "clip_id": "jump_off_50cm_001__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76444,
+      "source_clip_id": 76446,
+      "clip_id": "jump_off_50cm_001__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76445,
+      "source_clip_id": 76447,
+      "clip_id": "jump_off_50cm_001__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76446,
+      "source_clip_id": 76448,
+      "clip_id": "jump_off_50cm_002__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76447,
+      "source_clip_id": 76449,
+      "clip_id": "jump_off_50cm_002__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76448,
+      "source_clip_id": 76450,
+      "clip_id": "jump_off_50cm_002__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76449,
+      "source_clip_id": 76451,
+      "clip_id": "jump_off_50cm_002__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76450,
+      "source_clip_id": 76452,
+      "clip_id": "jump_off_50cm_003__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76451,
+      "source_clip_id": 76453,
+      "clip_id": "jump_off_50cm_003__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76452,
+      "source_clip_id": 76454,
+      "clip_id": "jump_off_50cm_003__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76453,
+      "source_clip_id": 76455,
+      "clip_id": "jump_off_50cm_003__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76454,
+      "source_clip_id": 76456,
+      "clip_id": "jump_off_50cm_R_001__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76455,
+      "source_clip_id": 76457,
+      "clip_id": "jump_off_50cm_R_001__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76456,
+      "source_clip_id": 76458,
+      "clip_id": "jump_off_50cm_R_001__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76457,
+      "source_clip_id": 76459,
+      "clip_id": "jump_off_50cm_R_001__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76458,
+      "source_clip_id": 76460,
+      "clip_id": "jump_off_50cm_R_002__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76459,
+      "source_clip_id": 76461,
+      "clip_id": "jump_off_50cm_R_002__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76460,
+      "source_clip_id": 76462,
+      "clip_id": "jump_off_50cm_R_002__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76461,
+      "source_clip_id": 76463,
+      "clip_id": "jump_off_50cm_R_002__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76462,
+      "source_clip_id": 76464,
+      "clip_id": "jump_off_50cm_R_003__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76463,
+      "source_clip_id": 76465,
+      "clip_id": "jump_off_50cm_R_003__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76464,
+      "source_clip_id": 76466,
+      "clip_id": "jump_off_50cm_R_003__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76465,
+      "source_clip_id": 76467,
+      "clip_id": "jump_off_50cm_R_003__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76466,
+      "source_clip_id": 76468,
+      "clip_id": "jump_off_front_50cm_001__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76467,
+      "source_clip_id": 76469,
+      "clip_id": "jump_off_front_50cm_001__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76468,
+      "source_clip_id": 76470,
+      "clip_id": "jump_off_front_50cm_001__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76469,
+      "source_clip_id": 76471,
+      "clip_id": "jump_off_front_50cm_001__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76470,
+      "source_clip_id": 76472,
+      "clip_id": "jump_off_front_50cm_002__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76471,
+      "source_clip_id": 76473,
+      "clip_id": "jump_off_front_50cm_002__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76472,
+      "source_clip_id": 76474,
+      "clip_id": "jump_off_front_50cm_002__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76473,
+      "source_clip_id": 76475,
+      "clip_id": "jump_off_front_50cm_002__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76474,
+      "source_clip_id": 76476,
+      "clip_id": "jump_off_front_50cm_003__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76475,
+      "source_clip_id": 76477,
+      "clip_id": "jump_off_front_50cm_003__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76476,
+      "source_clip_id": 76478,
+      "clip_id": "jump_off_front_50cm_003__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76477,
+      "source_clip_id": 76479,
+      "clip_id": "jump_off_front_50cm_003__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76478,
+      "source_clip_id": 76480,
+      "clip_id": "jump_off_front_50cm_R_001__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76479,
+      "source_clip_id": 76481,
+      "clip_id": "jump_off_front_50cm_R_001__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76480,
+      "source_clip_id": 76482,
+      "clip_id": "jump_off_front_50cm_R_001__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76481,
+      "source_clip_id": 76483,
+      "clip_id": "jump_off_front_50cm_R_001__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76482,
+      "source_clip_id": 76484,
+      "clip_id": "jump_off_front_50cm_R_002__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76483,
+      "source_clip_id": 76485,
+      "clip_id": "jump_off_front_50cm_R_002__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76484,
+      "source_clip_id": 76486,
+      "clip_id": "jump_off_front_50cm_R_002__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76485,
+      "source_clip_id": 76487,
+      "clip_id": "jump_off_front_50cm_R_002__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76486,
+      "source_clip_id": 76488,
+      "clip_id": "jump_off_front_50cm_R_003__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76487,
+      "source_clip_id": 76489,
+      "clip_id": "jump_off_front_50cm_R_003__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76488,
+      "source_clip_id": 76490,
+      "clip_id": "jump_off_front_50cm_R_003__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76489,
+      "source_clip_id": 76491,
+      "clip_id": "jump_off_front_50cm_R_003__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76490,
+      "source_clip_id": 76492,
+      "clip_id": "jump_on_50cm_001__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76491,
+      "source_clip_id": 76493,
+      "clip_id": "jump_on_50cm_001__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76492,
+      "source_clip_id": 76494,
+      "clip_id": "jump_on_50cm_001__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76493,
+      "source_clip_id": 76495,
+      "clip_id": "jump_on_50cm_001__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76494,
+      "source_clip_id": 76496,
+      "clip_id": "jump_on_50cm_002__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76495,
+      "source_clip_id": 76497,
+      "clip_id": "jump_on_50cm_002__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76496,
+      "source_clip_id": 76498,
+      "clip_id": "jump_on_50cm_002__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76497,
+      "source_clip_id": 76499,
+      "clip_id": "jump_on_50cm_002__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76498,
+      "source_clip_id": 76500,
+      "clip_id": "jump_on_50cm_003__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76499,
+      "source_clip_id": 76501,
+      "clip_id": "jump_on_50cm_003__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76500,
+      "source_clip_id": 76502,
+      "clip_id": "jump_on_50cm_003__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76501,
+      "source_clip_id": 76503,
+      "clip_id": "jump_on_50cm_003__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76502,
+      "source_clip_id": 76504,
+      "clip_id": "jump_on_50cm_R_001__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76503,
+      "source_clip_id": 76505,
+      "clip_id": "jump_on_50cm_R_001__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76504,
+      "source_clip_id": 76506,
+      "clip_id": "jump_on_50cm_R_002__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76505,
+      "source_clip_id": 76507,
+      "clip_id": "jump_on_50cm_R_002__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76506,
+      "source_clip_id": 76508,
+      "clip_id": "jump_on_50cm_R_002__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76507,
+      "source_clip_id": 76509,
+      "clip_id": "jump_on_50cm_R_002__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76508,
+      "source_clip_id": 76510,
+      "clip_id": "jump_on_50cm_R_003__A415",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76509,
+      "source_clip_id": 76511,
+      "clip_id": "jump_on_50cm_R_003__A415_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76510,
+      "source_clip_id": 76512,
+      "clip_id": "jump_on_50cm_R_003__A416",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 76511,
+      "source_clip_id": 76513,
+      "clip_id": "jump_on_50cm_R_003__A416_M",
+      "category": "elevated_terrain",
+      "reason": "elevated_platform_50cm"
+    },
+    {
+      "packed_index": 77488,
+      "source_clip_id": 77490,
+      "clip_id": "kneeling_loop_001__A063",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77489,
+      "source_clip_id": 77491,
+      "clip_id": "kneeling_loop_001__A063_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77490,
+      "source_clip_id": 77492,
+      "clip_id": "kneeling_loop_001__A064",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77491,
+      "source_clip_id": 77493,
+      "clip_id": "kneeling_loop_001__A064_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77626,
+      "source_clip_id": 77628,
+      "clip_id": "kneeling_loop_002__A063",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77627,
+      "source_clip_id": 77629,
+      "clip_id": "kneeling_loop_002__A063_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77628,
+      "source_clip_id": 77630,
+      "clip_id": "kneeling_loop_002__A064",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77629,
+      "source_clip_id": 77631,
+      "clip_id": "kneeling_loop_002__A064_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77762,
+      "source_clip_id": 77764,
+      "clip_id": "kneeling_loop_003__A062",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77763,
+      "source_clip_id": 77765,
+      "clip_id": "kneeling_loop_003__A062_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77764,
+      "source_clip_id": 77766,
+      "clip_id": "kneeling_loop_003__A063",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77765,
+      "source_clip_id": 77767,
+      "clip_id": "kneeling_loop_003__A063_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77766,
+      "source_clip_id": 77768,
+      "clip_id": "kneeling_loop_003__A064",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77767,
+      "source_clip_id": 77769,
+      "clip_id": "kneeling_loop_003__A064_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77984,
+      "source_clip_id": 77986,
+      "clip_id": "kneeling_start_002__A032",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77985,
+      "source_clip_id": 77987,
+      "clip_id": "kneeling_start_002__A032_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77990,
+      "source_clip_id": 77992,
+      "clip_id": "kneeling_start_002__A035",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 77991,
+      "source_clip_id": 77993,
+      "clip_id": "kneeling_start_002__A035_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 78180,
+      "source_clip_id": 78182,
+      "clip_id": "kneeling_start_004__A035",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 78181,
+      "source_clip_id": 78183,
+      "clip_id": "kneeling_start_004__A035_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 78198,
+      "source_clip_id": 78200,
+      "clip_id": "kneeling_start_005__A035",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 78199,
+      "source_clip_id": 78201,
+      "clip_id": "kneeling_start_005__A035_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 78202,
+      "source_clip_id": 78204,
+      "clip_id": "kneeling_start_101__A062",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 78203,
+      "source_clip_id": 78205,
+      "clip_id": "kneeling_start_101__A062_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 78214,
+      "source_clip_id": 78216,
+      "clip_id": "kneeling_start_103__A062",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 78215,
+      "source_clip_id": 78217,
+      "clip_id": "kneeling_start_103__A062_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 78259,
+      "source_clip_id": 78261,
+      "clip_id": "kneeling_start_R_002__A244",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 78260,
+      "source_clip_id": 78262,
+      "clip_id": "kneeling_start_R_002__A244_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 78929,
+      "source_clip_id": 78931,
+      "clip_id": "lamenting_002__A101",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 78930,
+      "source_clip_id": 78932,
+      "clip_id": "lamenting_002__A101_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 79653,
+      "source_clip_id": 79655,
+      "clip_id": "leaning_idle_001__A246",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 79654,
+      "source_clip_id": 79656,
+      "clip_id": "leaning_idle_001__A246_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 79661,
+      "source_clip_id": 79663,
+      "clip_id": "leaning_idle_002__A245",
+      "category": "ground_contact_penetration",
+      "reason": "ground_foot_penetration"
+    },
+    {
+      "packed_index": 79662,
+      "source_clip_id": 79664,
+      "clip_id": "leaning_idle_002__A245_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_foot_penetration"
+    },
+    {
+      "packed_index": 79669,
+      "source_clip_id": 79671,
+      "clip_id": "leaning_idle_003__A246",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 79670,
+      "source_clip_id": 79672,
+      "clip_id": "leaning_idle_003__A246_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 79671,
+      "source_clip_id": 79673,
+      "clip_id": "leaning_idle_003__A248",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 79672,
+      "source_clip_id": 79674,
+      "clip_id": "leaning_idle_003__A248_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 88989,
+      "source_clip_id": 88991,
+      "clip_id": "medium_heavy_two_hands_right_side_low_to_behind_low_R_001__A521",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 88990,
+      "source_clip_id": 88992,
+      "clip_id": "medium_heavy_two_hands_right_side_low_to_behind_low_R_001__A521_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 89225,
+      "source_clip_id": 89227,
+      "clip_id": "medium_light_two_hands_behind_low_to_behind_low_R_001__A527",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 89226,
+      "source_clip_id": 89228,
+      "clip_id": "medium_light_two_hands_behind_low_to_behind_low_R_001__A527_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 91024,
+      "source_clip_id": 91026,
+      "clip_id": "mohak_idle_start_101__A122",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 91025,
+      "source_clip_id": 91027,
+      "clip_id": "mohak_idle_start_101__A122_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 91032,
+      "source_clip_id": 91034,
+      "clip_id": "mohak_idle_start_102__A122",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 91033,
+      "source_clip_id": 91035,
+      "clip_id": "mohak_idle_start_102__A122_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 91042,
+      "source_clip_id": 91044,
+      "clip_id": "mohak_idle_start_103__A122",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 91043,
+      "source_clip_id": 91045,
+      "clip_id": "mohak_idle_start_103__A122_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 91190,
+      "source_clip_id": 91192,
+      "clip_id": "mohak_start_001__A035",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 91191,
+      "source_clip_id": 91193,
+      "clip_id": "mohak_start_001__A035_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 91961,
+      "source_clip_id": 91963,
+      "clip_id": "neutral_dancecard_object_interact_003__A538",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 91962,
+      "source_clip_id": 91964,
+      "clip_id": "neutral_dancecard_object_interact_003__A538_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 91963,
+      "source_clip_id": 91965,
+      "clip_id": "neutral_dancecard_object_interact_003__A539",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 91964,
+      "source_clip_id": 91966,
+      "clip_id": "neutral_dancecard_object_interact_003__A539_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 91965,
+      "source_clip_id": 91967,
+      "clip_id": "neutral_dancecard_object_interact_003__A540",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 91966,
+      "source_clip_id": 91968,
+      "clip_id": "neutral_dancecard_object_interact_003__A540_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 91967,
+      "source_clip_id": 91969,
+      "clip_id": "neutral_dancecard_object_interact_003__A541",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 91968,
+      "source_clip_id": 91970,
+      "clip_id": "neutral_dancecard_object_interact_003__A541_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 91969,
+      "source_clip_id": 91971,
+      "clip_id": "neutral_dancecard_object_interact_004__A538",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 91970,
+      "source_clip_id": 91972,
+      "clip_id": "neutral_dancecard_object_interact_004__A538_M",
+      "category": "physical_infeasibility",
+      "reason": "unmodeled_prop_or_support"
+    },
+    {
+      "packed_index": 98564,
+      "source_clip_id": 98566,
+      "clip_id": "push_up_loop_001__A359",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 98565,
+      "source_clip_id": 98567,
+      "clip_id": "push_up_loop_001__A359_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 98568,
+      "source_clip_id": 98570,
+      "clip_id": "push_up_loop_001__A361",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 98569,
+      "source_clip_id": 98571,
+      "clip_id": "push_up_loop_001__A361_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 98576,
+      "source_clip_id": 98578,
+      "clip_id": "push_up_loop_002__A361",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 98577,
+      "source_clip_id": 98579,
+      "clip_id": "push_up_loop_002__A361_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 98580,
+      "source_clip_id": 98582,
+      "clip_id": "push_up_loop_003__A359",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 98581,
+      "source_clip_id": 98583,
+      "clip_id": "push_up_loop_003__A359_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 101856,
+      "source_clip_id": 101859,
+      "clip_id": "rest_R_001__A429",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 101857,
+      "source_clip_id": 101860,
+      "clip_id": "rest_R_001__A429_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 101858,
+      "source_clip_id": 101861,
+      "clip_id": "rest_R_001__A430",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 101859,
+      "source_clip_id": 101862,
+      "clip_id": "rest_R_001__A430_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 101862,
+      "source_clip_id": 101865,
+      "clip_id": "rest_R_001__A432",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 101863,
+      "source_clip_id": 101866,
+      "clip_id": "rest_R_001__A432_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107577,
+      "source_clip_id": 107580,
+      "clip_id": "spread_out_R_001__A428",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107578,
+      "source_clip_id": 107581,
+      "clip_id": "spread_out_R_001__A428_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107579,
+      "source_clip_id": 107582,
+      "clip_id": "spread_out_R_001__A429",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107580,
+      "source_clip_id": 107583,
+      "clip_id": "spread_out_R_001__A429_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107581,
+      "source_clip_id": 107584,
+      "clip_id": "spread_out_R_001__A430",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107582,
+      "source_clip_id": 107585,
+      "clip_id": "spread_out_R_001__A430_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107585,
+      "source_clip_id": 107588,
+      "clip_id": "spread_out_R_001__A432",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107586,
+      "source_clip_id": 107589,
+      "clip_id": "spread_out_R_001__A432_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107625,
+      "source_clip_id": 107628,
+      "clip_id": "stand_up_lying_R_002__A475",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107626,
+      "source_clip_id": 107629,
+      "clip_id": "stand_up_lying_R_002__A475_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107627,
+      "source_clip_id": 107630,
+      "clip_id": "stand_up_lying_side_R_002__A472",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107628,
+      "source_clip_id": 107631,
+      "clip_id": "stand_up_lying_side_R_002__A472_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107633,
+      "source_clip_id": 107636,
+      "clip_id": "stand_up_lying_side_R_002__A475",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107634,
+      "source_clip_id": 107637,
+      "clip_id": "stand_up_lying_side_R_002__A475_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107637,
+      "source_clip_id": 107640,
+      "clip_id": "stand_up_lying_stomach_R_002__A473",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107638,
+      "source_clip_id": 107641,
+      "clip_id": "stand_up_lying_stomach_R_002__A473_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107641,
+      "source_clip_id": 107644,
+      "clip_id": "stand_up_lying_stomach_R_002__A475",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 107642,
+      "source_clip_id": 107645,
+      "clip_id": "stand_up_lying_stomach_R_002__A475_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 109533,
+      "source_clip_id": 109536,
+      "clip_id": "swimming_breaststroke_R_002__A533",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_swimming"
+    },
+    {
+      "packed_index": 109534,
+      "source_clip_id": 109537,
+      "clip_id": "swimming_breaststroke_R_002__A533_M",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_swimming"
+    },
+    {
+      "packed_index": 109535,
+      "source_clip_id": 109538,
+      "clip_id": "swimming_freestyle_R_002__A533",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_swimming"
+    },
+    {
+      "packed_index": 109536,
+      "source_clip_id": 109539,
+      "clip_id": "swimming_freestyle_R_002__A533_M",
+      "category": "physical_infeasibility",
+      "reason": "non_terrain_swimming"
+    },
+    {
+      "packed_index": 110961,
+      "source_clip_id": 110964,
+      "clip_id": "toxic_gas_death_side_R_001__A469",
+      "category": "ground_contact_penetration",
+      "reason": "ground_penetration_mirror_pair"
+    },
+    {
+      "packed_index": 110962,
+      "source_clip_id": 110965,
+      "clip_id": "toxic_gas_death_side_R_001__A469_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 111805,
+      "source_clip_id": 111808,
+      "clip_id": "turn_crawl_270_R_001__A214",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 111806,
+      "source_clip_id": 111809,
+      "clip_id": "turn_crawl_270_R_001__A214_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 111807,
+      "source_clip_id": 111810,
+      "clip_id": "turn_crawl_270_R_001__A215",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    },
+    {
+      "packed_index": 111808,
+      "source_clip_id": 111811,
+      "clip_id": "turn_crawl_270_R_001__A215_M",
+      "category": "ground_contact_penetration",
+      "reason": "ground_body_penetration"
+    }
+  ]
+}

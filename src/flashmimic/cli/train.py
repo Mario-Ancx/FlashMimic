@@ -380,11 +380,26 @@ def main(argv: list[str] | None = None) -> int:
 
     raw_terrain_pack = args.terrain_pack or os.environ.get("FLASHMIMIC_TERRAIN_PACK")
     terrain_pack_path: Path | None = None
+    terrain_pack_summary: dict[str, int] | None = None
     if raw_terrain_pack is not None and str(raw_terrain_pack).strip():
         terrain_pack_path = Path(raw_terrain_pack).expanduser().resolve()
         if not terrain_pack_path.is_file():
             print(
                 f"ERROR: Invalid configuration: --terrain-pack file not found: {terrain_pack_path}",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            from flashmimic.tasks.analytical_terrain import AnalyticalTerrainTable
+
+            table = AnalyticalTerrainTable.load(terrain_pack_path)
+            terrain_pack_summary = {
+                "num_scenes": int(table.num_clips),
+                "num_slots": int(table.num_slots),
+            }
+        except (ValueError, KeyError, OSError) as exc:
+            print(
+                f"ERROR: Invalid --terrain-pack {terrain_pack_path}: {exc}",
                 file=sys.stderr,
             )
             return 2
@@ -438,7 +453,10 @@ def main(argv: list[str] | None = None) -> int:
                 {"schema": "flashmimic.run-config", "config": resolved.raw_config},
             )
             atomic_json(effective_output_dir / "resolved_manifest.json", manifest)
-        print(json.dumps({"ok": True, "validate_only": True, "manifest": manifest}, indent=2, sort_keys=True))
+        payload = {"ok": True, "validate_only": True, "manifest": manifest}
+        if terrain_pack_path is not None and terrain_pack_summary is not None:
+            payload["terrain_pack"] = {"path": str(terrain_pack_path), **terrain_pack_summary}
+        print(json.dumps(payload, indent=2, sort_keys=True))
         return 0
 
     if args.mesh_dir is not None:

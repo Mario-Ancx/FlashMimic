@@ -1,6 +1,8 @@
 # Pretrained FlashMimic Weights Registry
 
-Pretrained binary checkpoints (`.pt` portable actor packs and `.onnx` deployment bundles) are **not** committed to git. Instead, [`weights/manifest.json`](manifest.json) tracks the canonical model identifiers and SHA-256 verification metadata (`status: "staged_pre_release"`) for upcoming public GitHub Release artifacts.
+> **Initial Release Policy (Zero Pretrained Weights)**: Pretrained model checkpoints (`.pt` portable actor packs and `.onnx` deployment bundles) are **not included in this initial release** and will be published separately in a future release. To reproduce FlashMimic today, follow the complete **From Scratch (Zero-to-One)** data preparation and training pipeline in [`docs/DATA_PREPARATION.md`](../docs/DATA_PREPARATION.md) and [`docs/TRAINING_AND_EVAL.md`](../docs/TRAINING_AND_EVAL.md).
+
+[`weights/manifest.json`](manifest.json) reserves the canonical model identifiers and SHA-256 verification schema (`status: "staged_pre_release"`, no placeholder download URLs) for the future weights release.
 
 ## Current Deliverables (Semantic Presets)
 

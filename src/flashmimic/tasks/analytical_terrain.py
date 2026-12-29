@@ -693,6 +693,30 @@ class TerrainPack:
     floor_z: float = 0.0
 
     @classmethod
+    def load(
+        cls,
+        path: str | Path,
+        *,
+        clip_to_row: np.ndarray | torch.Tensor | None = None,
+        device: str | torch.device = "cpu",
+        floor_z: float | None = None,
+    ) -> "TerrainPack":
+        """Load and validate a ``<=12-box`` terrain ``.npz`` directly into a ``TerrainPack``."""
+        p = Path(path).resolve(strict=True)
+        table = AnalyticalTerrainTable.load(p)
+        resolved_floor_z = 0.0 if floor_z is None else float(floor_z)
+        if floor_z is None:
+            with np.load(p, allow_pickle=False) as arc:
+                if "floor_z" in arc.files:
+                    resolved_floor_z = float(np.asarray(arc["floor_z"]).item())
+        return cls.from_table(
+            table,
+            clip_to_row=clip_to_row,
+            device=device,
+            floor_z=resolved_floor_z,
+        )
+
+    @classmethod
     def from_table(
         cls,
         table: AnalyticalTerrainTable,

@@ -190,7 +190,7 @@ def test_hardware_presets_fixed_updates_clock_and_max_iterations_precedence(tmp_
         assert cfg["algo"]["algo_params"]["actor_ema_half_lives"] == [expected_ema]
         assert cfg["flashmimic"]["exclude_clip_ids"] == []
         assert cfg["flashmimic"]["clip_blacklist_sha256"] == (
-            "195f042f33a711a7f0655b1d660978790b0ee248a93c186997b2bdac9af56e53"
+            "9e600d8208ffa70b42b0bec4c39d0e224a7879dda5755db04ca730bfcdc874c6"
         )
         assert cfg["flashmimic"]["expected_active_clips"] == 129430
         res = validate_training_config(cfg, allow_uniform_fallback=True, require_runnable=True)

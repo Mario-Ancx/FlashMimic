@@ -1,16 +1,27 @@
-# Data Preparation Guide
+# Data Preparation Guide (From Scratch / Zero-to-One)
 
-File-backed training via `flashmimic-train` requires a verified 50 Hz `manifest.json` paired with a contiguous global `mmap` sidecar built by `flashmimic-prepare-data mmap` (whereas `flashmimic-eval` can read either per-clip `.npz` archives or the `mmap` sidecar).
+This guide covers the complete **Zero-to-One** path from **upstream public datasets & robot assets** to verified **50 Hz `.npz` motion stores**, contiguous **global `mmap` sidecars**, **zero-leakage actor splits**, **4,096-prototype `core_index.json`**, **EngineAI T800 EMR retargeting**, **analytical 12-box terrain packs**, and **50 Hz binary deployment packs (`.bin`)**.
 
-> **Note**: No raw motion capture datasets are committed to this repository. Obtain LAFAN1 or BONES-SEED separately under their respective licenses (see [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md)).
+> **Licenses & Redistribution Policy**: No raw third-party motion capture frames, robot mesh binaries, or pretrained checkpoints are committed to this repository. Obtain upstream datasets (BONES-SEED, LAFAN1, GRAIL) and optional 3D visual meshes separately under their respective licenses (see [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md)). Bundled JSON manifests under `configs/data/` contain **pure clip/actor IDs and metadata only**.
+
+---
+
+## 0. Bundled Robot MJCFs & Optional 3D Visual Meshes
+
+| Robot | Bundled MJCF XML (kinematics + collisions) | Optional 3D Visual Meshes (for Viser / rendering / GPU training scenes) |
+| :--- | :--- | :--- |
+| **Unitree G1 (29-DoF)** | `src/flashmimic/assets/g1/g1_flashmimic.xml` & `scene_flashmimic.xml` | Auto-resolved via `unilab` asset hub (`robots/g1/assets`), or set `FLASHMIMIC_G1_MESH_DIR=/path/to/unitree_g1_meshes` (official Unitree G1 `pelvis.STL` + `*.STL` meshes from `unitreerobotics/unitree_ros` / `unitree_rl_lab`) |
+| **EngineAI T800 (25-DoF)** | `src/flashmimic/assets/t800/t800_sonic.xml` & `assets.xml` | Set `FLASHMIMIC_T800_MESH_DIR=/path/to/t800/meshes` (`*.obj` meshes + sibling `../texture/*.png` from official EngineAI T800 URDF/MJCF SDK) |
+
+> **Zero-Mesh Data Preparation**: `flashmimic-prepare-data build`, `from-joints`, `lafan1`, and `retarget-t800` strip visual mesh tags in memory from the bundled MJCFs so forward kinematics runs cleanly on CPU without downloading external `.STL`/`.obj` files.
 
 ---
 
 ## 1. Canonical Motion Clip & Manifest Schema
 
-Every clip `.npz` validated by `flashmimic-prepare-data mmap` / `verify` must contain the scalar `int32` field `fps = 50` plus all **14** `float32` arrays (`robot_field_shapes_for_spec(spec)` + `SMPL_SHAPES` in `src/flashmimic/data/motion_store.py`), with `T >= 3` frames aligned to any registered `RobotSpec`:
-- **Unitree G1 (29-DoF)**: `spec = G1` (`joint_order = list(G1.joints)`, `body_order = list(G1.bodies)`, `joint_pos/joint_vel` shape `(T, 29)`, 14 tracked bodies).
-- **EngineAI T800 (25-DoF)**: `spec = T800` (`joint_order = list(T800.joints)`, `body_order = list(T800.bodies)`, `joint_pos/joint_vel` shape `(T, 25)`, 14 tracked bodies).
+Every clip `.npz` validated by `flashmimic-prepare-data mmap` / `verify` contains scalar `int32` `fps = 50` plus all **14** `float32` arrays (`robot_field_shapes_for_spec(spec)` + `SMPL_SHAPES`), with `T >= 3` frames aligned to any registered `RobotSpec`:
+- **Unitree G1 (29-DoF)**: `spec = G1` (`D = 29`, 14 tracked bodies `pelvis` .. `right_wrist_yaw_link`).
+- **EngineAI T800 (25-DoF)**: `spec = T800` (`D = 25`, 14 tracked bodies `LINK_BASE` .. `LINK_WRIST_END_R`).
 
 | Array Key | Shape | Dtype | Description |
 | :--- | :---: | :---: | :--- |
@@ -28,137 +39,222 @@ Every clip `.npz` validated by `flashmimic-prepare-data mmap` / `verify` must co
 | `smpl_joints` | `(T, 24, 3)` | `float32` | Paired SMPL 24-joint positions (zeros if `has_smpl: false`) |
 | `smpl_pose` | `(T, 72)` | `float32` | Paired SMPL pose vector (zeros if `has_smpl: false`) |
 | `smpl_transl` | `(T, 3)` | `float32` | Paired SMPL translation (zeros if `has_smpl: false`) |
-| `smpl_root_quat_w` | `(T, 4)` | `float32` | Paired SMPL root quaternion (`wxyz`, unit/zeros if `has_smpl: false`) |
-
-The companion `manifest.json` must declare:
-- `schema: "unilab.sonic.motion"`, `version: 1`, `fps: 50`
-- `joint_order`: `list(spec.joints)` and `body_order`: `list(spec.bodies)` (`spec = G1` or `T800`)
-- `fields`: list of all 14 `{"name": <key>, "dtype": "float32", "shape": ["num_frames", *tail]}` entries
-- `clips`: list of `{"id", "path", "num_frames", "fps", "has_smpl", "sha256"}` entries (plus recommended unique non-negative integer `source_clip_id` for deterministic prototype-index order binding).
-
-### Minimal Runnable Store Generator Example (G1 or T800)
-
-```python
-import hashlib, json
-from pathlib import Path
-import numpy as np
-from flashmimic.data.motion_store import SMPL_SHAPES
-from flashmimic.data.robot_motions import robot_field_shapes_for_spec
-from flashmimic.robots import G1  # or T800
-
-spec = G1  # swap to T800 for EngineAI T800 (25-DoF)
-store = Path("motion_store")
-(store / "clips").mkdir(parents=True, exist_ok=True)
-shapes = robot_field_shapes_for_spec(spec) | SMPL_SHAPES
-T = 120
-arrays = {"fps": np.asarray(50, dtype=np.int32)}
-for name, tail in shapes.items():
-    arr = np.zeros((T, *tail), dtype=np.float32)
-    if name in ("root_quat", "body_quat_w"):
-        arr[..., 0] = 1.0
-    elif name in ("root_pos", "body_pos_w"):
-        arr[..., 2] = 0.793 if spec is G1 else 1.02
-    arrays[name] = arr
-clip_path = store / "clips/000000.npz"
-np.savez(clip_path, **arrays)
-manifest = {
-    "schema": "unilab.sonic.motion",
-    "version": 1,
-    "fps": 50,
-    "joint_order": list(spec.joints),
-    "body_order": list(spec.bodies),
-    "fields": [{"name": k, "dtype": "float32", "shape": ["num_frames", *v]} for k, v in shapes.items()],
-    "clips": [{
-        "id": "stand_0",
-        "path": "clips/000000.npz",
-        "num_frames": T,
-        "fps": 50,
-        "has_smpl": False,
-        "source_clip_id": 0,
-        "sha256": hashlib.sha256(clip_path.read_bytes()).hexdigest(),
-    }],
-}
-(store / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-```
+| `smpl_root_quat_w` | `(T, 4)` | `float32` | Paired SMPL root quaternion (`wxyz`; identity `[1,0,0,0]` if `has_smpl: false`) |
 
 ---
 
-## 2. Building, Subsetting & Verifying Motion Stores and `mmap` Sidecars
+## 2. Bundled Pure-ID Blacklists & Zero-Leakage Actor Splits (`configs/data/`)
 
-Use the built-in `flashmimic-prepare-data` CLI (`uv run flashmimic-prepare-data <subcommand>`):
+FlashMimic bundles clean, pure-ID manifests (zero motion frames) directly inside `configs/data/`:
 
-- **`build`**: Materializes per-clip 50 Hz `.npz` archives and `manifest.json` from upstream BONES-SEED CSV + SMPL sources verified against a selection records JSON (`--selection`, `--official-root`, `--asset-root`, `--csv-root`, `--output`, optional `--workers`, `--resume`).
-- **`subset`**: Builds a deterministic development-intersection subset store (`1,013` clips intersecting an original `1,024`-clip development manifest against the `129,785`-clip official store) with provenance receipt `cohort.json` (`--manifest`, `--parent`, `--output`, `--authorization`).
-- **`mmap`** & **`verify`**: Pack a verified `manifest.json` into a contiguous global `mmap` sidecar and independently check every clip SHA-256, finiteness, and optional mmap bitwise parity:
+| File | Robot | Count | SHA-256 Prefix | Purpose |
+| :--- | :---: | :---: | :---: | :--- |
+| [`configs/data/g1_flat_blacklist.json`](../configs/data/g1_flat_blacklist.json) | G1 (29-DoF) | `350` excluded (`+ 5` `>pi` jump drops) | `9e600d82...` | Excludes physically infeasible / elevated / penetrating clips from the `129,780`-clip packed store (`129,430` active flat clips) |
+| [`configs/data/g1_actor_split_85_5_10.json`](../configs/data/g1_actor_split_85_5_10.json) | G1 (29-DoF) | `517` actors (`439 / 26 / 52`) | `4bd2d43c...` | Zero-leakage `85/5/10` actor split (`110,042 / 6,510 / 12,878` clips; 0 actor, clip-ID, or `_M` mirror-family overlap) |
+| [`configs/data/t800_blacklist.json`](../configs/data/t800_blacklist.json) | T800 (25-DoF) | `478` excluded | `50fbe11e...` | Excludes SMPL source-corrupted and `>30 deg/frame` root-jump clips from the `129,778`-clip T800 corpus (`129,300` active) |
+
+---
+
+## 3. Unitree G1 From-Scratch Pipeline (BONES-SEED -> Store -> Split -> `mmap` -> `core_index.json`)
+
+### 3.1 Build from Unmodified Upstream BONES-SEED (`bones-studio/seed`)
+
+Download the public BONES-SEED G1 120 Hz CSV archive (and optional `smpl_filtered` archive for T800 retargeting) from HuggingFace (`bones-studio/seed`), then run `flashmimic-prepare-data build` directly — no private selection files are required:
 
 ```bash
-# Optional: materialize a full BONES-SEED NPZ store from verified selection records
+# Auto-discover upstream BONES-SEED G1 CSVs (120 Hz -> stride-4 30 Hz -> 50 Hz MuJoCo FK),
+# automatically dropping the 5 known >pi joint-jump clips (129,785 -> 129,780)
 uv run flashmimic-prepare-data build \
-  --selection /path/to/selection_records.json \
-  --official-root /path/to/upstream_bones_repo \
-  --asset-root /path/to/upstream_assets \
-  --csv-root /path/to/bones_csv_root \
-  --output /path/to/motion_store \
-  --workers 8
+  --csv-root /path/to/bones_seed/g1/csv \
+  --smpl-root /path/to/bones_seed/smpl_filtered \
+  --output data/g1_bones_store \
+  --mmap data/g1_bones_mmap
 
-# Optional: create a deterministic development subset intersection store
-uv run flashmimic-prepare-data subset \
-  --manifest /path/to/motion_store/manifest.json \
-  --parent /path/to/parent_dev_manifest.json \
-  --output /path/to/dev_subset_store \
-  --authorization "official129785-dev1013"
-
-# Build a contiguous global mmap sidecar bound cryptographically to manifest.json
-uv run flashmimic-prepare-data mmap \
-  --manifest /path/to/motion_store/manifest.json \
-  --output /path/to/motion_mmap_sidecar
-
-# Read back and verify every clip SHA-256, finiteness, and optional mmap bitwise parity
+# Optional: also verify every clip SHA-256 and bitwise mmap parity
 uv run flashmimic-prepare-data verify \
-  --manifest /path/to/motion_store/manifest.json \
-  --mmap /path/to/motion_mmap_sidecar \
-  --receipt /path/to/motion_mmap_sidecar/verify_receipt.json
+  --manifest data/g1_bones_store/manifest.json \
+  --mmap data/g1_bones_mmap \
+  --robot g1 \
+  --receipt data/g1_bones_mmap/verify_receipt.json
 ```
 
-Pass the prepared paths directly to `flashmimic-train` via CLI flags or environment variables:
+> If you also have a pinned `GEAR-SONIC` checkout (`--official-root` + `--asset-root` + `--selection`), `flashmimic-prepare-data build` still supports exact pinned upstream `OfficialRobotAdapter` materialization.
+
+### 3.2 Optional: Apply Zero-Leakage 517-Actor `85/5/10` Split
 
 ```bash
-export FLASHMIMIC_MOTION_MANIFEST=/path/to/motion_store/manifest.json
-export FLASHMIMIC_GLOBAL_MMAP_SIDECAR=/path/to/motion_mmap_sidecar
+for SPLIT in train val test; do
+  uv run flashmimic-prepare-data split \
+    --manifest data/g1_bones_store/manifest.json \
+    --split-manifest configs/data/g1_actor_split_85_5_10.json \
+    --blacklist configs/data/g1_flat_blacklist.json \
+    --split "$SPLIT" \
+    --output "data/g1_actor517_${SPLIT}"
+done
 ```
 
-Before opening any `memmap` or allocating any tensors, FlashMimic enforces strict binding across `metadata.json` (`schema`, `version`, `source_manifest.sha256`, `clip_count`, `frame_count`, `clip_source_ids`, `RobotSpec` body/joint order), canonical array paths (`arrays/<field>.npy`), any sidecar receipt (`trusted-receipt.json` / `verify_receipt.json`), and all 6 consumed `.npy` files (pure-I/O header shape/dtype/C-contiguity and streaming SHA-256 content digest).
+### 3.3 Custom Trajectories for Any Robot (`from-joints`, G1 or T800)
 
-### Binding Cleaned Corpus Blacklists & Prototype `core_index.json`
+Convert any directory or single file of joint trajectories (`.npz` with `root_pos`, `root_quat`, `joint_pos` or `qpos`; or headerless `(T, 7+D)` `.csv`) into a schema-valid 50 Hz motion store using the bundled MuJoCo XMLs:
 
-The paper's cleaned `129,430`-clip G1 flat corpus excludes `350` physically infeasible clips from the `129,780`-clip packed store (`clip_blacklist_sha256: 195f042f33a711a7f0655b1d660978790b0ee248a93c186997b2bdac9af56e53`, `expected_active_clips: 129430`) and pairs it with the `4,096`-prototype core index (`source_core_sha256: 4e8f77d856ec9d938d8de17ad374d9dec072cebac02ffaa5293af33c837f159c`). Both the blacklist files and the prototype core index are distributed externally alongside the dataset/weight artifacts (bind them with `--clip-blacklist /path/to/blacklist.json` and `--core-index /path/to/core_index.json`).
+```bash
+# Unitree G1 (29-DoF)
+uv run flashmimic-prepare-data from-joints \
+  --robot g1 \
+  --input /path/to/custom_g1_trajectories \
+  --fps 50 \
+  --output data/custom_g1_store \
+  --mmap data/custom_g1_mmap
 
-When training on a custom corpus with prototype warmup (`PrototypeCriticalSampling`):
+# EngineAI T800 (25-DoF)
+uv run flashmimic-prepare-data from-joints \
+  --robot t800 \
+  --input /path/to/custom_t800_trajectories \
+  --fps 50 \
+  --output data/custom_t800_store \
+  --mmap data/custom_t800_mmap
 
-- Supply at least one corpus-bound order proof tying `core_index.json` to the training `manifest.json`:
-  1. Explicit unique non-negative integer `source_clip_id` per clip in `manifest.json` matching `core_index["eligible"]` (ordinary row numbers such as `index` or generic `id` are **never** accepted as source IDs, and conflicting multi-key source IDs on any row fail closed in both `flashmimic-prepare-data` and `flashmimic-train`), **or**
-  2. Exact string `"clip_ids": [...]` in `core_index.json` matching the ordered `clips[i]["id"]` list in `manifest.json`, **or**
-  3. Exact `"manifest_sha256"` in `core_index.json` matching `sha256(manifest.json)`.
-  When multiple proofs are present, **all** of them are verified independently and any conflict fails closed. Note that `--expected-eligible-sha256` is an optional extra integrity check on `core_index["eligible"]` only and does **not** substitute for corpus order binding.
-- Pass `--core-index /path/to/core_index.json` together with `--source-core-sha256 <sha256_of_core_index_file>` (or export `FLASHMIMIC_SOURCE_CORE_SHA256`) so SHA-256 verification remains fail-closed for custom corpora (the preset's built-in `source_core_sha256` and `expected_active_clips: 129430` apply only to the standard full-corpus core index; overriding `--source-core-sha256` or passing `--expected-active-clips 0` relaxes the built-in count pin).
-- Alternatively, unset `FLASHMIMIC_CORE_INDEX` / `FLASHMIMIC_SOURCE_CORE_SHA256` and pass `--allow-uniform-fallback` to explicitly downgrade to failure-bin + inverse-sqrt coverage sampling without a prototype core index (automatically relaxing the preset's built-in `expected_active_clips: 129430` unless explicitly overridden).
+# Independent verification (works for both g1 and t800)
+uv run flashmimic-prepare-data verify \
+  --manifest data/custom_t800_store/manifest.json \
+  --mmap data/custom_t800_mmap \
+  --robot t800 \
+  --receipt data/custom_t800_mmap/verify_receipt.json
+```
+
+### 3.4 Build Deterministic `4,096`-Prototype `core_index.json`
+
+`PrototypeCriticalSampling` uses a deterministic balanced-bisecting PCA coreset (`4,096` prototypes on full corpora, or `--num-prototypes K` on custom corpora). Build it directly on CPU with corpus-bound proofs (`manifest_sha256`, `eligible`, and `clip_ids`):
+
+```bash
+uv run flashmimic-prepare-data core-index \
+  --manifest data/g1_bones_store/manifest.json \
+  --mmap data/g1_bones_mmap \
+  --blacklist configs/data/g1_flat_blacklist.json \
+  --num-prototypes 4096 \
+  --seed 42 \
+  --output data/g1_core_index.json
+
+# Bind fail-closed in flashmimic-train (no --allow-uniform-fallback needed!)
+CORE_SHA="$(shasum -a 256 data/g1_core_index.json | awk '{print $1}')"
+uv run flashmimic-train \
+  --config configs/g1_default.yaml \
+  --motion-manifest data/g1_bones_store/manifest.json \
+  --mmap-sidecar data/g1_bones_mmap \
+  --clip-blacklist configs/data/g1_flat_blacklist.json \
+  --core-index data/g1_core_index.json \
+  --source-core-sha256 "$CORE_SHA" \
+  --output-dir runs/g1_default \
+  --validate-only
+```
 
 ---
 
-## 3. Generating 50 Hz Deployment Motion Packs (`.bin` + `.npz`)
+## 4. LAFAN1 G1 Upstream Evaluation & Deployment Packs (`lafan1`)
 
-For CPU MuJoCo Sim2Sim verification and real Unitree G1 deployment, convert clips from the 862-clip LAFAN1 segmented manifest (`DEFAULT_G1_SUITE` indexes 8 curated LAFAN1 clips up to index `807`, selectable via `--only <name ...>`) into self-contained binary motion packs. **Always pass `--run-config runs/<run>/config.json`** (or explicit `--future-frame-offsets`) so the 730-D lookahead goal vectors use the policy's exact `1.0 s` multi-scale offsets `[1, 2, 3, 5, 8, 12, 18, 26, 37, 50]` — omitting `--run-config` falls back to legacy `0.2 s` `[1..10]` offsets, which `flashmimic-sim2sim` rejects fail-closed:
+Download the public 30 Hz Unitree G1 LAFAN1 CSVs (e.g., `LAFAN1_Retargeting_Dataset` `g1/*.csv` — 40 clips, 36 columns `[root_pos(3), root_quat_xyzw(4), joint_pos(29)]`), then convert to the canonical **40 full-length 50 Hz clips** (`full-40`) and/or **862 non-overlapping 10 s (500-frame) evaluation windows** (`windows-862`):
 
 ```bash
-python deploy/export_motion_pack.py \
-  --source-manifest /path/to/lafan_manifest.json \
-  --run-config runs/g1_default/config.json \
+# Convert upstream 30 Hz LAFAN1 G1 CSVs -> 50 Hz full-40 + windows-862 stores (+ optional mmap)
+uv run flashmimic-prepare-data lafan1 \
+  --input-dir /path/to/LAFAN1_Retargeting_Dataset/g1 \
+  --mode both \
+  --mmap \
+  --output data/lafan1_g1
+
+# Verify windows-862 store
+uv run flashmimic-prepare-data verify \
+  --manifest data/lafan1_g1/windows862/manifest.json \
+  --mmap data/lafan1_g1/windows862/mmap \
+  --robot g1 \
+  --receipt data/lafan1_g1/windows862/verify_receipt.json
+
+# Export 50 Hz FBM1 binary motion packs (.bin + .npz) for flashmimic-sim2sim & sim2sim_viser.py
+# Always pass --run-config runs/<run>/config.json (or configs/g1_default.yaml) so 1.0 s multi-scale
+# lookahead offsets [1,2,3,5,8,12,18,26,37,50] match trained policies!
+uv run python deploy/export_motion_pack.py \
+  --source-manifest data/lafan1_g1/windows862/manifest.json \
+  --run-config configs/g1_default.yaml \
   --output-dir bundles/motions
 
-# Optional: export only a subset of the 8 curated LAFAN1 verification clips
-python deploy/export_motion_pack.py \
-  --source-manifest /path/to/lafan_manifest.json \
-  --run-config runs/g1_default/config.json \
-  --only 01_walk_turn_steady 05_dance_wholebody_coord \
-  --output-dir bundles/motions
+# Custom or subset manifests can export specific clip IDs directly:
+uv run python deploy/export_motion_pack.py \
+  --source-manifest data/lafan1_g1/windows862/manifest.json \
+  --run-config configs/g1_default.yaml \
+  --clip-ids walk1_subject5_seg00 walk1_subject5_seg01 \
+  --output-dir bundles/motions_custom
 ```
+
+---
+
+## 5. EngineAI T800 From-Scratch Retargeting (`retarget-t800` via Upstream EMR)
+
+Retarget 50 Hz SMPL-paired clips (e.g. from your BONES-SEED store built with `--smpl-root`) onto **EngineAI T800 (25-DoF)** using unmodified upstream [`Beat-in-our-hearts/EMR`](https://github.com/Beat-in-our-hearts/EMR) (`>=0.2.7`, including `0.2.10+`) and the bundled configuration [`configs/retarget/smplx_to_t800_emr.json`](../configs/retarget/smplx_to_t800_emr.json):
+
+- **Unmodified upstream compatibility**: `src/flashmimic/data/retarget_t800_emr.py` works cleanly on both legacy `EMR 0.2.7–0.2.9` (which silently dropped `frames[].local_offset`) and strict `EMR 0.2.10+` (which raises `ValueError` on non-zero `frames[].local_offset`) by sanitizing and stashing validated 3-float `local_offset` tuples before delegating to upstream `LocomotionConfig.from_dict`, then injecting them back onto `FrameSpec` for the subclassed packed JAX QP solver (`_frame_tfs_with_offset`, decoupled arm-only Jacobian, glitch-free 3D arm orientation, 150-iter deep-crouch init + reversed-prefix recovery, arm-torso/arm-hip capsule margins, and `self_collision.max_rows` support).
+- **Optional dependency**: `emr` and `jax` are imported strictly lazily when `retarget-t800` is invoked; base `flashmimic` installs stay lightweight.
+
+```bash
+# Install unmodified upstream EMR (>=0.2.7) + CPU JAX in an optional retargeting environment, then:
+uv run flashmimic-prepare-data retarget-t800 \
+  --manifest data/g1_bones_store/manifest.json \
+  --config configs/retarget/smplx_to_t800_emr.json \
+  --shard 0/1 \
+  --mmap \
+  --output data/t800_bones
+
+# Build T800 4,096-prototype core_index.json excluding the bundled 478-clip T800 source blacklist
+uv run flashmimic-prepare-data core-index \
+  --manifest data/t800_bones/motion-store/manifest.json \
+  --mmap data/t800_bones/mmap \
+  --blacklist configs/data/t800_blacklist.json \
+  --num-prototypes 4096 \
+  --output data/t800_core_index.json
+```
+
+---
+
+## 6. Synthetic Terrain Packs (`terrain-demo`) & GRAIL Format Specification
+
+### 6.1 Generate a Synthetic `<=12-box` Demo Terrain Pack
+
+Verify and prototype `FlashMimic-Terrain` without external terrain downloads:
+
+```bash
+uv run flashmimic-prepare-data terrain-demo \
+  --output data/demo_terrain_pack.npz \
+  --num-scenes 16 \
+  --seed 42
+
+# Validate configs/g1_terrain.yaml + terrain pack on CPU (0 GPU)
+uv run flashmimic-train \
+  --config configs/g1_terrain.yaml \
+  --terrain-pack data/demo_terrain_pack.npz \
+  --allow-uniform-fallback \
+  --output-dir runs/g1_terrain_demo \
+  --validate-only
+```
+
+### 6.2 Analytical `TerrainPack` / GRAIL `.npz` Schema
+
+Both `terrain-demo` and converted **NVIDIA GRAIL** terrain packs (`nvidia/PhysicalAI-Robotics-Locomanipulation-GRAIL`, HuggingFace, CC BY-NC 4.0: `curb`, `slope`, `stair_p1..p4`) use the exact `AnalyticalTerrainTable.load` / `TerrainPack.load` `.npz` schema (`allow_pickle=False`):
+
+| Array Key | Shape | Dtype | Requirement / Convention |
+| :--- | :---: | :---: | :--- |
+| `clip_box_pos` | `(N, K, 3)` | `float32` | World center of each OBB (`K <= 12`); unused slots parked at `[0.0, 0.0, -10.0]` |
+| `clip_box_quat` | `(N, K, 4)` | `float32` | Unit `wxyz` orientation quaternion (`w >= 0`); unused slots set to `[1.0, 0.0, 0.0, 0.0]` |
+| `clip_box_half` | `(N, K, 3)` | `float32` | Strictly positive OBB half-extents `(hx, hy, hz) > 0`; unused slots set to `[0.01, 0.01, 0.01]` |
+| `clip_box_active` | `(N, K)` | `float32` | `1.0` for active terrain boxes, `0.0` for parked unused slots |
+| `floor_z` *(optional)* | `()` (scalar) | `float32` | Infinite horizontal floor height in meters (defaults to `0.0`) |
+| `family_ids` *(optional)* | `(N,)` | `int32` | Integer terrain family ID per scene for `SourceBalancedCriticalSampling` |
+| `scene_names` / `scene_families` *(optional)* | `(N,)` | `<U*` | Fixed-width Unicode labels (zero pickle objects) |
+
+To convert upstream GRAIL USD meshes (`curb`, `slope`, `stair_p3`, `stair_p4`) into `<=12` analytical OBBs, decompose planar prisms/ramps via `flashmimic.tasks.analytical_terrain.mesh_prism_to_obb` and `pack_obbs_for_clip(..., num_slots=12)`, resample the 25 Hz G1 robot trajectories to 50 Hz via `flashmimic-prepare-data from-joints`, and pass the resulting `.npz` to `flashmimic-train --config configs/g1_terrain.yaml --terrain-pack <path.npz>`.
+
+---
+
+## 7. Binding `mmap` Sidecars & Corpus Order Proofs
+
+Before opening any `memmap` or allocating tensors, `flashmimic-train` enforces fail-closed binding across `metadata.json` (`schema`, `version`, `source_manifest.sha256`, `clip_count`, `frame_count`, `clip_source_ids`, `RobotSpec` order), canonical paths (`arrays/<field>.npy`), any sidecar receipt (`trusted-receipt.json` / `verify_receipt.json`), and streaming SHA-256 digests of all 6 consumed `.npy` files.
+
+When training with `PrototypeCriticalSampling`, `flashmimic-prepare-data core-index` automatically embeds all three corpus-bound order proofs (`manifest_sha256`, integer `eligible` matching `source_clip_id`, and string `clip_ids`), so `--core-index <path> --source-core-sha256 <sha>` passes fail-closed on any G1 or T800 corpus without `--allow-uniform-fallback`.

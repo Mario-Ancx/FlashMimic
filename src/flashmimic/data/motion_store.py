@@ -15,6 +15,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import re
 import time
 
 import numpy as np
@@ -26,6 +27,16 @@ SMPL_SHAPES = {
     "smpl_transl": (3,),
     "smpl_root_quat_w": (4,),
 }
+KNOWN_G1_JUMP_CLIP_IDS: frozenset[str] = frozenset(
+    {
+        "confusion_003__A036",
+        "horse_riding_R_002__A117",
+        "reaching_up_R_001__A117",
+        "walk_hands_on_back_loop_001__A034",
+        "walk_hands_on_back_loop_001__A034_M",
+    }
+)
+_ACTOR_SUFFIX_RE = re.compile(r"__([A-Za-z0-9]+?)(?:_M)?$")
 _worker = None
 
 
@@ -92,8 +103,9 @@ def package_provenance() -> dict[str, object]:
     }
 
 
-def validate_manifest(manifest):
+def validate_manifest(manifest, *, robot: str | None = None):
     from flashmimic.robots import REGISTERED_ROBOT_SPECS
+    from .kinematics import resolve_robot_spec
     from .robot_motions import robot_field_shapes_for_spec
 
     matched_spec = None
@@ -108,6 +120,13 @@ def validate_manifest(manifest):
             "Invalid motion-store joint_order / body_order; expected a registered RobotSpec "
             f"({', '.join(s.name for s in REGISTERED_ROBOT_SPECS)})"
         )
+    if robot is not None:
+        expected_spec = resolve_robot_spec(robot)
+        if matched_spec is not expected_spec:
+            raise ValueError(
+                f"Motion-store robot mismatch: --robot={robot!r} expects {expected_spec.name}, "
+                f"but manifest matches {matched_spec.name}"
+            )
 
     expected = robot_field_shapes_for_spec(matched_spec) | SMPL_SHAPES
     fields = manifest.get("fields", [])
@@ -339,7 +358,219 @@ def build_clip(task):
     return clip
 
 
+def _load_exclusion_clip_ids(blacklist_path: str | Path | None) -> set[str]:
+    if blacklist_path is None:
+        return set()
+    p = Path(blacklist_path).expanduser().resolve(strict=True)
+    text = p.read_text(encoding="utf-8").strip()
+    if not text:
+        return set()
+    out: set[str] = set()
+    if p.suffix.lower() == ".jsonl":
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if isinstance(row, dict):
+                cid = row.get("clip_id") or row.get("id")
+                if isinstance(cid, str) and cid:
+                    out.add(cid)
+        return out
+    doc = json.loads(text)
+    if isinstance(doc, dict):
+        for cid in doc.get("clip_ids", ()):
+            if isinstance(cid, str) and cid:
+                out.add(cid)
+        for rec in doc.get("dropped_jump_clips", ()):
+            if isinstance(rec, dict) and isinstance(rec.get("clip_id"), str):
+                out.add(rec["clip_id"])
+    elif isinstance(doc, list):
+        for item in doc:
+            if isinstance(item, str) and item:
+                out.add(item)
+    return out
+
+
+def _build_autodiscover_bones(args):
+    """Build a G1 50 Hz motion store directly from an unmodified upstream BONES-SEED CSV tree."""
+    from flashmimic.robots import G1
+    from .kinematics import (
+        compute_fk_motion_fields,
+        load_csv_trajectory,
+        load_kinematics_model,
+        resample_joint_trajectory,
+    )
+    from .robot_motions import ROBOT_FIELD_SHAPES, TRACKED_BODIES
+
+    csv_root = Path(args.csv_root).expanduser().resolve(strict=True)
+    if not csv_root.is_dir():
+        raise NotADirectoryError(f"--csv-root directory not found: {csv_root}")
+
+    csv_files = sorted(csv_root.rglob("*.csv"), key=lambda p: p.relative_to(csv_root).as_posix())
+    if not csv_files:
+        raise FileNotFoundError(f"No *.csv files found under {csv_root}")
+
+    excluded_ids: set[str] = set()
+    if not getattr(args, "keep_known_jumps", False):
+        excluded_ids.update(KNOWN_G1_JUMP_CLIP_IDS)
+    excluded_ids.update(_load_exclusion_clip_ids(getattr(args, "blacklist", None)))
+
+    raw_kw = getattr(args, "filter_keywords", None)
+    keywords: list[str] = []
+    if raw_kw:
+        keywords = [tok.strip().lower() for tok in str(raw_kw).split(",") if tok.strip()]
+
+    official_filter_fn = None
+    official_defaults: list[str] = []
+    if getattr(args, "official_root", None):
+        import importlib
+
+        source = Path(args.official_root) / "gear_sonic/data_process/filter_and_copy_bones_data.py"
+        if source.is_file():
+            mod = importlib.import_module("gear_sonic.data_process.filter_and_copy_bones_data")
+            official_filter_fn = mod.should_filter_out
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+                if (
+                    isinstance(node, ast.Call)
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == "--filter-keywords"
+                ):
+                    official_defaults = ast.literal_eval(
+                        next(k.value for k in node.keywords if k.arg == "default")
+                    )
+
+    smpl_index: dict[str, Path] = {}
+    if getattr(args, "smpl_root", None):
+        smpl_root = Path(args.smpl_root).expanduser().resolve(strict=True)
+        for p in sorted(smpl_root.rglob("*.pkl")):
+            smpl_index[p.stem] = p
+
+    selected: list[Path] = []
+    seen_stems: set[str] = set()
+    dropped_jumps = 0
+    dropped_filtered = 0
+    for p in csv_files:
+        cid = p.stem
+        if cid in excluded_ids:
+            dropped_jumps += 1
+            continue
+        rel_str = p.relative_to(csv_root).as_posix()
+        if official_filter_fn is not None and official_defaults:
+            if official_filter_fn(f"{p.parent.name}/{p.name}", official_defaults):
+                dropped_filtered += 1
+                continue
+        if keywords and any(kw in rel_str.lower() for kw in keywords):
+            dropped_filtered += 1
+            continue
+        if cid in seen_stems:
+            raise ValueError(f"Duplicate clip stem {cid!r} discovered under {csv_root}")
+        seen_stems.add(cid)
+        selected.append(p)
+
+    if not selected:
+        raise ValueError("No BONES-SEED CSV clips remained after discovery and filtering")
+
+    output = Path(args.output).expanduser().resolve()
+    if output.exists():
+        if not getattr(args, "resume", False):
+            raise ValueError(f"Output exists ({output}); pass --resume or choose a fresh path")
+        if (output / "manifest.json").exists():
+            raise ValueError("Completed store exists; do not rebuild")
+    else:
+        (output / "clips").mkdir(parents=True)
+
+    model = load_kinematics_model(G1, xml_path=getattr(args, "xml_path", None))
+    src_fps = float(getattr(args, "src_fps", 120.0))
+    stride = int(getattr(args, "stride", 4))
+    quat_order = str(getattr(args, "quat_order", "xyzw"))
+
+    started = time.time()
+    clips: list[dict[str, object]] = []
+    for index, csv_path in enumerate(selected):
+        rp_raw, rq_raw, jp_raw = load_csv_trajectory(csv_path, G1, quat_order=quat_order)
+        rp_50, rq_50, jp_50 = resample_joint_trajectory(
+            rp_raw, rq_raw, jp_raw, src_fps=src_fps, dst_fps=50.0, stride=stride
+        )
+        smpl_fields = None
+        has_smpl = False
+        smpl_path = smpl_index.get(csv_path.stem)
+        if smpl_path is not None:
+            from .smpl_motions import load_official_smpl
+
+            smpl_fields, has_smpl = load_official_smpl(smpl_path, len(rp_50), humanoid=None)
+        fields = compute_fk_motion_fields(
+            G1, rp_50, rq_50, jp_50, fps=50.0, model=model, smpl_fields=smpl_fields
+        )
+        rel = f"clips/{index:06d}.npz"
+        clip_path = output / rel
+        tmp = clip_path.with_suffix(f".tmp-{os.getpid()}")
+        with tmp.open("wb") as stream:
+            np.savez(stream, fps=np.asarray(50, dtype=np.int32), **fields)
+        tmp.replace(clip_path)
+        clips.append(
+            {
+                "id": csv_path.stem,
+                "source_clip_id": int(index),
+                "path": rel,
+                "num_frames": int(len(rp_50)),
+                "fps": 50,
+                "sha256": sha(clip_path),
+                "has_smpl": bool(has_smpl),
+            }
+        )
+
+    all_fields = ROBOT_FIELD_SHAPES | SMPL_SHAPES
+    manifest = {
+        "schema": "unilab.sonic.motion",
+        "version": 1,
+        "fps": 50,
+        "joint_order": list(G1.joints),
+        "body_order": list(TRACKED_BODIES),
+        "fields": [
+            {"name": key, "dtype": "float32", "shape": ["num_frames", *tail]}
+            for key, tail in all_fields.items()
+        ],
+        "clips": clips,
+        "metadata": {
+            "materializer": "flashmimic.data.motion_store",
+            "mode": "upstream_bones_autodiscover",
+            "src_fps": src_fps,
+            "stride": stride,
+            "quat_order": quat_order,
+            "source_count": len(clips),
+            "dropped_excluded_ids": dropped_jumps,
+            "dropped_filtered": dropped_filtered,
+            "unpaired_smpl": sum(not c["has_smpl"] for c in clips),
+        },
+    }
+    validate_manifest(manifest, robot="g1")
+    manifest_path = output / "manifest.json"
+    write_json(manifest_path, manifest)
+    completion = {
+        "manifest": identity(manifest_path),
+        "clips": len(clips),
+        "frames": sum(int(c["num_frames"]) for c in clips),
+        "dropped_excluded_ids": dropped_jumps,
+        "dropped_filtered": dropped_filtered,
+        "wall_seconds": time.time() - started,
+        "gpu_hours": 0,
+    }
+    write_json(output / "completion.json", completion)
+    if getattr(args, "mmap", None):
+        mmap(argparse.Namespace(manifest=str(manifest_path), output=str(args.mmap), robot="g1"))
+    print(json.dumps(completion), flush=True)
+
+
 def build(args):
+    if not getattr(args, "selection", None):
+        _build_autodiscover_bones(args)
+        return
+    if not getattr(args, "official_root", None) or not getattr(args, "asset_root", None):
+        raise ValueError(
+            "--selection mode requires --official-root and --asset-root "
+            "(or omit --selection for zero-config upstream BONES-SEED auto-discovery)"
+        )
     from .robot_motions import OfficialRobotAdapter, ROBOT_FIELD_SHAPES, TRACKED_BODIES
 
     selection_path = Path(args.selection).resolve()
@@ -428,7 +659,7 @@ def build(args):
 def mmap(args):
     manifest_path = Path(args.manifest).resolve()
     manifest = json.loads(manifest_path.read_text())
-    validate_manifest(manifest)
+    validate_manifest(manifest, robot=getattr(args, "robot", None))
     output = Path(args.output).resolve()
     (output / "arrays").mkdir(parents=True, exist_ok=False)
     count = sum(c["num_frames"] for c in manifest["clips"])
@@ -571,7 +802,7 @@ def verify(args):
     """Independently verify per-clip SHA-256 digests, array values, and optional mmap sidecar."""
     manifest_path = Path(args.manifest).resolve()
     manifest = json.loads(manifest_path.read_text())
-    shapes = validate_manifest(manifest)
+    shapes = validate_manifest(manifest, robot=getattr(args, "robot", None))
     count = sum(c["num_frames"] for c in manifest["clips"])
     arrays = {}
     sidecar_identity = None
@@ -666,34 +897,442 @@ def verify(args):
     print(json.dumps(result), flush=True)
 
 
+def infer_actor_id(clip_id: str) -> str:
+    """Infer BONES-SEED actor identifier (``Axxx``) from a clip ID."""
+    cid = str(clip_id).strip()
+    m = _ACTOR_SUFFIX_RE.search(cid)
+    if m is not None:
+        return m.group(1)
+    stem = cid[:-2] if cid.endswith("_M") else cid
+    if "__" in stem:
+        return stem.rsplit("__", 1)[-1]
+    raise ValueError(f"Cannot infer actor id from clip_id={clip_id!r}")
+
+
+def mirror_family_key(clip_id: str) -> str:
+    """Return mirror-invariant clip family key (strips trailing ``_M``)."""
+    cid = str(clip_id).strip()
+    return cid[:-2] if cid.endswith("_M") else cid
+
+
+def from_joints(args):
+    """Build a schema-valid 50 Hz motion store from joint-angle trajectories (G1 or T800)."""
+    from .kinematics import (
+        compute_fk_motion_fields,
+        load_joint_trajectory_file,
+        load_kinematics_model,
+        resample_joint_trajectory,
+        resolve_robot_spec,
+    )
+    from .robot_motions import robot_field_shapes_for_spec
+
+    spec = resolve_robot_spec(args.robot)
+    src = Path(args.input).expanduser().resolve(strict=True)
+    if src.is_file():
+        files = [src]
+    elif src.is_dir():
+        files = sorted(
+            [p for p in src.rglob("*") if p.is_file() and p.suffix.lower() in (".npz", ".csv")],
+            key=lambda p: p.relative_to(src).as_posix(),
+        )
+    else:
+        raise FileNotFoundError(f"Input path not found: {src}")
+    if not files:
+        raise FileNotFoundError(f"No .npz or .csv trajectory files found under {src}")
+
+    output = Path(args.output).expanduser().resolve()
+    (output / "clips").mkdir(parents=True, exist_ok=True)
+    model = load_kinematics_model(spec, xml_path=getattr(args, "xml_path", None))
+    fields_spec = robot_field_shapes_for_spec(spec) | SMPL_SHAPES
+
+    clips: list[dict[str, object]] = []
+    seen_ids: set[str] = set()
+    started = time.time()
+    for idx, path in enumerate(files):
+        raw_qorder = str(getattr(args, "quat_order", "auto")).strip().lower()
+        if raw_qorder == "auto":
+            qorder = "xyzw" if path.suffix.lower() == ".csv" else "wxyz"
+        else:
+            qorder = raw_qorder
+        loaded = load_joint_trajectory_file(
+            path, spec, default_fps=float(args.fps), quat_order=qorder
+        )
+        cid = str(loaded["id"])
+        if cid in seen_ids:
+            cid = f"{cid}_{idx:04d}"
+        seen_ids.add(cid)
+
+        rp_50, rq_50, jp_50 = resample_joint_trajectory(
+            loaded["root_pos"],
+            loaded["root_quat_wxyz"],
+            loaded["joint_pos"],
+            src_fps=float(loaded["fps"]),
+            dst_fps=50.0,
+            stride=1,
+        )
+        smpl_fields = loaded["smpl_fields"] if (loaded["has_smpl"] and len(loaded["root_pos"]) == len(rp_50)) else None
+        has_smpl = smpl_fields is not None
+        fields = compute_fk_motion_fields(
+            spec, rp_50, rq_50, jp_50, fps=50.0, model=model, smpl_fields=smpl_fields
+        )
+        rel = f"clips/{idx:06d}.npz"
+        clip_path = output / rel
+        tmp = clip_path.with_suffix(f".tmp-{os.getpid()}")
+        with tmp.open("wb") as stream:
+            np.savez(stream, fps=np.asarray(50, dtype=np.int32), **fields)
+        tmp.replace(clip_path)
+        clips.append(
+            {
+                "id": cid,
+                "source_clip_id": int(idx),
+                "path": rel,
+                "num_frames": int(len(rp_50)),
+                "fps": 50,
+                "sha256": sha(clip_path),
+                "has_smpl": has_smpl,
+            }
+        )
+
+    manifest = {
+        "schema": "unilab.sonic.motion",
+        "version": 1,
+        "fps": 50,
+        "joint_order": list(spec.joints),
+        "body_order": list(spec.bodies),
+        "fields": [
+            {"name": key, "dtype": "float32", "shape": ["num_frames", *tail]}
+            for key, tail in fields_spec.items()
+        ],
+        "clips": clips,
+        "metadata": {
+            "materializer": "flashmimic.data.motion_store:from_joints",
+            "robot": spec.name,
+            "source_count": len(clips),
+        },
+    }
+    validate_manifest(manifest, robot=spec.name)
+    manifest_path = output / "manifest.json"
+    write_json(manifest_path, manifest)
+
+    summary: dict[str, object] = {
+        "schema": "flashmimic.from_joints.v1",
+        "robot": spec.name,
+        "manifest": str(manifest_path),
+        "manifest_sha256": sha(manifest_path),
+        "clips": len(clips),
+        "frames": sum(int(c["num_frames"]) for c in clips),
+        "wall_seconds": round(time.time() - started, 3),
+    }
+    if getattr(args, "mmap", None):
+        mmap_out = Path(args.mmap).expanduser().resolve()
+        mmap(argparse.Namespace(manifest=str(manifest_path), output=str(mmap_out), robot=spec.name))
+        summary["mmap_dir"] = str(mmap_out)
+    print(json.dumps(summary), flush=True)
+
+
+def split_manifest(args):
+    """Deterministically filter a motion manifest by zero-leakage actor split (+ optional blacklist)."""
+    import copy
+    import shutil
+    from flashmimic.config import default_configs_dir
+
+    m_path = Path(args.manifest).expanduser().resolve(strict=True)
+    manifest = json.loads(m_path.read_text(encoding="utf-8"))
+    validate_manifest(manifest, robot=getattr(args, "robot", None))
+
+    split_path = (
+        Path(args.split_manifest).expanduser().resolve(strict=True)
+        if getattr(args, "split_manifest", None)
+        else (default_configs_dir() / "data" / "g1_actor_split_85_5_10.json")
+    )
+    split_doc = json.loads(split_path.read_text(encoding="utf-8"))
+    actor_lists = split_doc.get("actor_lists")
+    if not isinstance(actor_lists, dict) or args.split not in actor_lists:
+        raise ValueError(
+            f"Split {args.split!r} not found in {split_path}; available: {sorted(actor_lists or ())}"
+        )
+
+    target_actors = set(str(a) for a in actor_lists[args.split])
+    other_actors: set[str] = set()
+    for name, actors in actor_lists.items():
+        if name != args.split:
+            other_actors.update(str(a) for a in actors)
+    if target_actors & other_actors:
+        raise ValueError("Split manifest has overlapping actor IDs across partitions")
+
+    excluded_ids = _load_exclusion_clip_ids(getattr(args, "blacklist", None))
+
+    selected_clips: list[dict[str, object]] = []
+    other_families: set[str] = set()
+    kept_families: set[str] = set()
+    kept_actors: set[str] = set()
+    for clip in manifest["clips"]:
+        cid = str(clip["id"])
+        if cid in excluded_ids:
+            continue
+        actor = infer_actor_id(cid)
+        fam = mirror_family_key(cid)
+        if actor in target_actors:
+            selected_clips.append(copy.deepcopy(clip))
+            kept_families.add(fam)
+            kept_actors.add(actor)
+        elif actor in other_actors:
+            other_families.add(fam)
+
+    if not selected_clips:
+        raise ValueError(f"Zero clips matched split={args.split!r} from {m_path}")
+    if kept_families & other_families:
+        raise ValueError("Zero-leakage mirror-family violation detected across splits")
+
+    output = Path(args.output).expanduser().resolve()
+    (output / "clips").mkdir(parents=True, exist_ok=True)
+
+    out_clips: list[dict[str, object]] = []
+    for idx, clip in enumerate(selected_clips):
+        src_clip = m_path.parent / str(clip["path"])
+        rel = f"clips/{idx:06d}.npz"
+        dst_clip = output / rel
+        if getattr(args, "copy_clips", False):
+            shutil.copyfile(src_clip, dst_clip)
+        else:
+            if dst_clip.exists():
+                dst_clip.unlink()
+            try:
+                os.link(src_clip, dst_clip)
+            except OSError:
+                shutil.copyfile(src_clip, dst_clip)
+        clip["path"] = rel
+        clip["source_clip_id"] = int(idx)
+        out_clips.append(clip)
+
+    out_manifest = copy.deepcopy(manifest)
+    out_manifest["clips"] = out_clips
+    out_manifest["metadata"] = {
+        "materializer": "flashmimic.data.motion_store:split",
+        "split": args.split,
+        "split_manifest_sha256": sha(split_path),
+        "source_manifest_sha256": sha(m_path),
+        "actor_count": len(kept_actors),
+        "clip_count": len(out_clips),
+        "zero_leakage_verified": True,
+    }
+    validate_manifest(out_manifest, robot=getattr(args, "robot", None))
+    out_manifest_path = output / "manifest.json"
+    write_json(out_manifest_path, out_manifest)
+
+    receipt = {
+        "schema": "flashmimic.split_receipt.v1",
+        "split": args.split,
+        "manifest": str(out_manifest_path),
+        "manifest_sha256": sha(out_manifest_path),
+        "split_manifest_sha256": sha(split_path),
+        "actors": len(kept_actors),
+        "clips": len(out_clips),
+        "frames": sum(int(c["num_frames"]) for c in out_clips),
+        "zero_actor_overlap": True,
+        "zero_mirror_family_overlap": True,
+    }
+    write_json(output / "split_receipt.json", receipt)
+    if getattr(args, "mmap", None):
+        mmap(
+            argparse.Namespace(
+                manifest=str(out_manifest_path),
+                output=str(args.mmap),
+                robot=getattr(args, "robot", None),
+            )
+        )
+        receipt["mmap_dir"] = str(Path(args.mmap).expanduser().resolve())
+    print(json.dumps(receipt), flush=True)
+
+
+def core_index_cmd(args):
+    from .core_index import build_core_index
+
+    receipt = build_core_index(
+        args.manifest,
+        args.output,
+        mmap_dir=args.mmap,
+        blacklist_path=args.blacklist,
+        num_prototypes=args.num_prototypes,
+        seed=args.seed,
+    )
+    print(json.dumps(receipt, indent=2), flush=True)
+
+
+def lafan1_cmd(args):
+    from .lafan1 import convert_lafan1_csvs
+
+    summary = convert_lafan1_csvs(
+        args.input_dir,
+        args.output,
+        mode=args.mode,
+        src_fps=args.src_fps,
+        dst_fps=50,
+        window_frames=args.window_frames,
+        quat_order=args.quat_order,
+        build_mmap=bool(args.mmap),
+        xml_path=args.xml_path,
+    )
+    print(json.dumps(summary, indent=2), flush=True)
+
+
+def retarget_t800_cmd(args):
+    from .retarget_t800_emr import retarget_manifest_to_t800
+
+    summary = retarget_manifest_to_t800(
+        args.manifest,
+        args.output,
+        config_path=args.config,
+        shard=args.shard,
+        chunk_size=args.chunk_size,
+        build_store=not bool(args.no_store),
+        build_mmap=bool(args.mmap),
+        sanitize=not bool(args.no_sanitize),
+        xml_path=args.xml_path,
+    )
+    print(json.dumps(summary, indent=2), flush=True)
+
+
+def terrain_demo_cmd(args):
+    from .terrain_demo import generate_terrain_demo_pack
+
+    summary = generate_terrain_demo_pack(
+        args.output,
+        num_scenes=args.num_scenes,
+        seed=args.seed,
+        floor_z=args.floor_z,
+    )
+    print(json.dumps(summary, indent=2), flush=True)
+
+
 def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    generate = sub.add_parser("build")
-    for key in ("selection", "official-root", "asset-root", "csv-root", "output"):
-        generate.add_argument("--" + key, required=True)
+
+    generate = sub.add_parser(
+        "build",
+        help="Build a 50 Hz G1 motion store from upstream BONES-SEED CSVs (with or without --selection).",
+    )
+    generate.add_argument("--csv-root", required=True)
+    generate.add_argument("--output", required=True)
+    generate.add_argument("--selection", default=None)
+    generate.add_argument("--official-root", default=None)
+    generate.add_argument("--asset-root", default=None)
+    generate.add_argument("--smpl-root", default=None)
+    generate.add_argument("--blacklist", default=None)
+    generate.add_argument("--filter-keywords", default=None)
+    generate.add_argument("--keep-known-jumps", action="store_true")
+    generate.add_argument("--src-fps", type=float, default=120.0)
+    generate.add_argument("--stride", type=int, default=4)
+    generate.add_argument("--quat-order", choices=("xyzw", "wxyz"), default="xyzw")
+    generate.add_argument("--xml-path", default=None)
+    generate.add_argument("--mmap", default=None)
     generate.add_argument("--workers", type=int, default=8)
     generate.add_argument("--resume", action="store_true")
     generate.set_defaults(run=build)
-    memory = sub.add_parser("mmap")
+
+    fj = sub.add_parser(
+        "from-joints",
+        help="Convert root pose + joint trajectories (.npz or .csv) to a 50 Hz G1/T800 motion store via MuJoCo FK.",
+    )
+    fj.add_argument("--input", required=True)
+    fj.add_argument("--output", required=True)
+    fj.add_argument("--robot", default="g1", help="Target robot: g1 | t800 (or full RobotSpec name)")
+    fj.add_argument("--fps", type=float, default=50.0)
+    fj.add_argument("--quat-order", choices=("auto", "wxyz", "xyzw"), default="auto")
+    fj.add_argument("--xml-path", default=None)
+    fj.add_argument("--mmap", default=None, help="Optional output directory to also materialize global mmap sidecar")
+    fj.set_defaults(run=from_joints)
+
+    sp = sub.add_parser(
+        "split",
+        help="Filter a G1 motion manifest by zero-leakage 517-actor 85/5/10 split manifest.",
+    )
+    sp.add_argument("--manifest", required=True)
+    sp.add_argument("--split", choices=("train", "val", "test"), required=True)
+    sp.add_argument("--output", required=True)
+    sp.add_argument("--split-manifest", default=None)
+    sp.add_argument("--blacklist", default=None)
+    sp.add_argument("--robot", default="g1")
+    sp.add_argument("--copy-clips", action="store_true")
+    sp.add_argument("--mmap", default=None)
+    sp.set_defaults(run=split_manifest)
+
+    memory = sub.add_parser("mmap", help="Pack a verified G1 or T800 motion store into a contiguous global mmap sidecar.")
     memory.add_argument("--manifest", required=True)
     memory.add_argument("--output", required=True)
+    memory.add_argument("--robot", default=None, help="Optional robot check: g1 | t800")
     memory.set_defaults(run=mmap)
-    dev = sub.add_parser("subset")
+
+    dev = sub.add_parser("subset", help="Create deterministic development intersection subset store.")
     for key in ("manifest", "parent", "output", "authorization"):
         dev.add_argument("--" + key, required=True)
     dev.set_defaults(run=subset)
-    check = sub.add_parser("verify")
+
+    check = sub.add_parser("verify", help="Verify per-clip SHA-256 digests, finiteness, and optional mmap bitwise parity.")
     check.add_argument("--manifest", required=True)
     check.add_argument("--mmap")
     check.add_argument("--receipt", required=True)
+    check.add_argument("--robot", default=None, help="Optional robot check: g1 | t800")
     check.set_defaults(run=verify)
+
+    ci = sub.add_parser(
+        "core-index",
+        help="Build a deterministic corpus-bound prototype core_index.json (default 4,096 prototypes).",
+    )
+    ci.add_argument("--manifest", required=True)
+    ci.add_argument("--output", required=True)
+    ci.add_argument("--mmap", default=None)
+    ci.add_argument("--blacklist", default=None)
+    ci.add_argument("--num-prototypes", type=int, default=4096)
+    ci.add_argument("--seed", type=int, default=42)
+    ci.set_defaults(run=core_index_cmd)
+
+    lf = sub.add_parser(
+        "lafan1",
+        help="Convert upstream 30 Hz LAFAN1 G1 CSVs to 50 Hz full-40 and/or windows-862 evaluation stores.",
+    )
+    lf.add_argument("--input-dir", required=True)
+    lf.add_argument("--output", required=True)
+    lf.add_argument("--mode", choices=("windows-862", "full-40", "both"), default="both")
+    lf.add_argument("--src-fps", type=float, default=30.0)
+    lf.add_argument("--window-frames", type=int, default=500)
+    lf.add_argument("--quat-order", choices=("xyzw", "wxyz"), default="xyzw")
+    lf.add_argument("--mmap", action="store_true")
+    lf.add_argument("--xml-path", default=None)
+    lf.set_defaults(run=lafan1_cmd)
+
+    rt = sub.add_parser(
+        "retarget-t800",
+        help="Retarget 50 Hz SMPL-paired clips to EngineAI T800 (25-DoF) via unmodified upstream EMR.",
+    )
+    rt.add_argument("--manifest", required=True)
+    rt.add_argument("--output", required=True)
+    rt.add_argument("--config", default=None)
+    rt.add_argument("--shard", default="0/1")
+    rt.add_argument("--chunk-size", type=int, default=128)
+    rt.add_argument("--no-store", action="store_true")
+    rt.add_argument("--mmap", action="store_true")
+    rt.add_argument("--no-sanitize", action="store_true")
+    rt.add_argument("--xml-path", default=None)
+    rt.set_defaults(run=retarget_t800_cmd)
+
+    td = sub.add_parser(
+        "terrain-demo",
+        help="Generate a synthetic <=12-box analytical TerrainPack .npz (stairs, platforms, stepping blocks, flat pads).",
+    )
+    td.add_argument("--output", required=True)
+    td.add_argument("--num-scenes", type=int, default=16)
+    td.add_argument("--seed", type=int, default=42)
+    td.add_argument("--floor-z", type=float, default=0.0)
+    td.set_defaults(run=terrain_demo_cmd)
+
     args = parser.parse_args(argv)
     if os.environ.get("CUDA_VISIBLE_DEVICES") != "":
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
     if getattr(args, "workers", 1) < 1:
         parser.error("workers must be positive")
-    if args.command == "verify":
+    if args.command in ("verify", "core-index", "terrain-demo"):
         args.run(args)
     else:
         import fcntl

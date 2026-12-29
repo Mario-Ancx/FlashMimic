@@ -2,7 +2,7 @@
   "schema": "flashmimic.weights-manifest.v1",
   "release_tag": "v0.2.0",
   "status": "staged_pre_release",
-  "scope_note": "Pre-release placeholder manifest. Reference numbers below match the final 129,430-clip paper evaluation (research TrainingEngine; https://flashmimic.github.io). Per-artifact SHA-256 digests, download URLs, and single-checkpoint evaluation summaries will be populated upon public weight release.",
+  "scope_note": "Pretrained model checkpoints are NOT included in this initial release and will be published separately in a future release. Use the complete Zero-to-One data preparation and training pipeline (`docs/DATA_PREPARATION.md` and `docs/TRAINING_AND_EVAL.md`) to train policies from scratch. Reference numbers below match the paper evaluation (https://flashmimic.github.io); per-artifact SHA-256 digests and download URLs will be populated when pretrained weights are published.",
   "models": [
     {
       "id": "flashmimic-g1-default-ema",

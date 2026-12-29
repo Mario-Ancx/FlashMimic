@@ -512,6 +512,20 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--clip-ids",
+        nargs="+",
+        default=None,
+        help=(
+            "Optional explicit clip ID(s) from --source-manifest to export directly "
+            "(overrides DEFAULT_G1_SUITE for custom or subset manifests)"
+        ),
+    )
+    parser.add_argument(
+        "--all-clips",
+        action="store_true",
+        help="Export every clip in --source-manifest directly (overrides DEFAULT_G1_SUITE)",
+    )
+    parser.add_argument(
         "--run-config",
         type=Path,
         default=None,
@@ -558,12 +572,35 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = args.output_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    selected = DEFAULT_G1_SUITE
-    if args.only:
-        only_set = set(args.only)
-        selected = tuple(s for s in DEFAULT_G1_SUITE if s.name in only_set)
-        if not selected:
-            raise ValueError(f"No clips matched --only {args.only}")
+    selected: tuple[ClipSpec, ...]
+    if args.clip_ids or args.all_clips:
+        id_to_idx = {str(c.get("id", f"clip_{i:04d}")): i for i, c in enumerate(manifest["clips"])}
+        if args.all_clips:
+            target_ids = [str(c.get("id", f"clip_{i:04d}")) for i, c in enumerate(manifest["clips"])]
+        else:
+            target_ids = list(args.clip_ids)
+            missing = [cid for cid in target_ids if cid not in id_to_idx]
+            if missing:
+                raise ValueError(f"Clip ID(s) not found in manifest: {missing}")
+        selected = tuple(
+            ClipSpec(
+                name=cid,
+                category="custom",
+                exp_tag="CustomExport",
+                safety_tier="Tier2_GantryRecommended",
+                description=f"Direct export of clip {cid} from manifest",
+                clip_idx=id_to_idx[cid],
+                clip_id=cid,
+            )
+            for cid in target_ids
+        )
+    else:
+        selected = DEFAULT_G1_SUITE
+        if args.only:
+            only_set = set(args.only)
+            selected = tuple(s for s in DEFAULT_G1_SUITE if s.name in only_set)
+            if not selected:
+                raise ValueError(f"No clips matched --only {args.only}")
 
     entries: list[dict[str, Any]] = []
     for spec in selected:

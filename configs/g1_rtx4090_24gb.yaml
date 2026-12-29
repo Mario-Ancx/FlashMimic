@@ -87,8 +87,8 @@ flashmimic:
   source_schedule_mode: hard_tail
   exclude_clip_ids: []
   exclude_source_clip_ids: []
-  clip_blacklist_path: null  # Optional external 350-clip clean-flat blacklist (--clip-blacklist)
-  clip_blacklist_sha256: 195f042f33a711a7f0655b1d660978790b0ee248a93c186997b2bdac9af56e53
+  clip_blacklist_path: null  # Bundled 350-clip clean-flat blacklist (--clip-blacklist configs/data/g1_flat_blacklist.json)
+  clip_blacklist_sha256: 9e600d8208ffa70b42b0bec4c39d0e224a7879dda5755db04ca730bfcdc874c6
   expected_active_clips: 129430  # Cleaned flat corpus (129,780 - 350); relaxed under --allow-uniform-fallback
   mjwarp_njmax: 768
 
