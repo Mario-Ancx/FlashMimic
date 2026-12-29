@@ -1385,6 +1385,8 @@ def retarget_manifest_to_t800(
         raise ValueError(f"EMR T800 joint ABI mismatch: {emr_jnames}")
     q_perm = list(range(7)) + [7 + emr_jnames.index(n) for n in T800.joints]
 
+    import shutil
+
     out_root = Path(output_dir).expanduser().resolve()
     is_sharded = shard_total > 1
     shard_root = (
@@ -1393,10 +1395,16 @@ def retarget_manifest_to_t800(
         else out_root
     )
     chunks_dir = shard_root / f"chunks_s{shard_idx:03d}"
+    store_dir = shard_root / "motion-store"
+    # Clear stale shard outputs from previous runs so switching between store and --no-store is safe.
+    if is_sharded and (shard_root / "shard_status.json").exists():
+        (shard_root / "shard_status.json").unlink()
+    if chunks_dir.exists():
+        shutil.rmtree(chunks_dir)
+    if store_dir.exists():
+        shutil.rmtree(store_dir)
     chunks_dir.mkdir(parents=True, exist_ok=True)
     mj_model = load_kinematics_model(T800, xml_path=xml_path) if build_store else None
-
-    store_dir = shard_root / "motion-store"
     if build_store:
         (store_dir / "clips").mkdir(parents=True, exist_ok=True)
 
@@ -1623,6 +1631,12 @@ def merge_t800_shards(
         missing_s = sorted(expected_shard_ids - seen_shard_ids)
         raise ValueError(f"Incomplete T800 shards under {shards_dir}: missing shards {missing_s}")
 
+    if len(status_files) > shard_total:
+        raise ValueError(
+            f"Duplicate or extra T800 shard_status.json files under {shards_dir}: "
+            f"expected {shard_total}, found {len(status_files)}"
+        )
+
     cfg_shas = {str(s["config_sha256"]) for s in statuses}
     if len(cfg_shas) != 1:
         raise ValueError(f"Conflicting EMR config_sha256 across shards: {sorted(cfg_shas)}")
@@ -1640,7 +1654,8 @@ def merge_t800_shards(
                 f"!= {total_expected}"
             )
 
-    # Collect per-clip records from shard manifests (or materialize from chunks if --no-store was used).
+    # Collect per-clip records from shard manifests (or chunks if --no-store), enforcing disjoint global indices.
+    seen_global_indices: set[int] = set()
     merged_by_gidx: dict[int, tuple[Path, dict[str, Any]]] = {}
     chunk_by_gidx: dict[int, tuple[np.ndarray, str]] = {}
     for sf, s in zip(status_files, statuses, strict=True):
@@ -1651,13 +1666,14 @@ def merge_t800_shards(
             validate_manifest(s_doc, robot="t800")
             for clip in s_doc["clips"]:
                 g_idx = int(clip["source_clip_id"])
-                if g_idx in merged_by_gidx:
+                if g_idx in seen_global_indices:
                     raise ValueError(f"Duplicate global clip index {g_idx} across T800 shards")
                 clip_file = s_manifest_path.parent / str(clip["path"])
                 if not clip_file.is_file():
                     raise FileNotFoundError(f"Shard clip missing: {clip_file}")
                 if sha(clip_file) != str(clip["sha256"]):
                     raise ValueError(f"Shard clip SHA-256 mismatch: {clip_file}")
+                seen_global_indices.add(g_idx)
                 merged_by_gidx[g_idx] = (clip_file, clip)
         else:
             for cf in sorted(s_dir.glob("chunks_s*/chunk_*.npz")):
@@ -1668,24 +1684,30 @@ def merge_t800_shards(
                     ids = z["ids"]
                     for k_i, g_val in enumerate(g_indices):
                         g_idx = int(g_val)
-                        if g_idx in chunk_by_gidx:
-                            raise ValueError(f"Duplicate global clip index {g_idx} in shard chunks")
-                        chunk_by_gidx[g_idx] = (
-                            q_concat[int(offsets[k_i]) : int(offsets[k_i + 1])],
-                            str(ids[k_i]),
-                        )
+                        if g_idx in seen_global_indices:
+                            raise ValueError(f"Duplicate global clip index {g_idx} across T800 shards")
+                        q_clip = q_concat[int(offsets[k_i]) : int(offsets[k_i + 1])]
+                        head_res = float(np.abs(q_clip[:, -2:]).max())
+                        if head_res > 1e-5:
+                            raise ValueError(
+                                f"Chunk {cf} clip {str(ids[k_i])!r} violates T800 head-joint zero constraint: "
+                                f"max |head_rad|={head_res:.6g} > 1e-5"
+                            )
+                        seen_global_indices.add(g_idx)
+                        chunk_by_gidx[g_idx] = (q_clip, str(ids[k_i]))
 
-    covered = set(merged_by_gidx) | set(chunk_by_gidx)
     expected_set = set(range(total_expected))
-    if covered != expected_set:
-        missing = sorted(expected_set - covered)
-        extra = sorted(covered - expected_set)
+    if seen_global_indices != expected_set:
+        missing = sorted(expected_set - seen_global_indices)
+        extra = sorted(seen_global_indices - expected_set)
         raise ValueError(
             f"T800 shard coverage mismatch: missing={len(missing)} ({missing[:5]}), "
             f"extra={len(extra)} ({extra[:5]})"
         )
 
     final_store = out_root / "motion-store"
+    if (final_store / "clips").exists():
+        shutil.rmtree(final_store / "clips")
     (final_store / "clips").mkdir(parents=True, exist_ok=True)
     mj_model = load_kinematics_model(T800, xml_path=xml_path) if chunk_by_gidx else None
 

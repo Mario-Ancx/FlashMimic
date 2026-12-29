@@ -944,6 +944,7 @@ def verify(args):
         if "clip_source_ids" in metadata:
             if (
                 not isinstance(metadata["clip_source_ids"], list)
+                or any(type(x) is not int for x in metadata["clip_source_ids"])
                 or manifest_src_ids is None
                 or metadata["clip_source_ids"] != manifest_src_ids
             ):
@@ -1228,6 +1229,8 @@ def split_manifest(args):
             except OSError:
                 shutil.copyfile(src_clip, dst_clip)
         clip["path"] = rel
+        clip.pop("clip_id", None)
+        clip.pop("source_idx", None)
         clip["source_clip_id"] = int(idx)
         out_clips.append(clip)
 

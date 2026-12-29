@@ -91,6 +91,7 @@ def resolve_clip_blacklist(
     manifest_clip_names: Sequence[str] | None = None,
     manifest_source_ids: Sequence[int] | None = None,
     num_clips: int | None = None,
+    require_manifest_names: bool = False,
 ) -> tuple[set[int], str]:
     """Single manifest-aware blacklist resolver shared by ``core-index`` and training.
 
@@ -124,11 +125,15 @@ def resolve_clip_blacklist(
         raise ValueError(
             f"manifest_clip_names length ({len(manifest_clip_names)}) != num_clips ({num_clips})"
         )
-    name_to_pos = (
-        {str(name): idx for idx, name in enumerate(manifest_clip_names)}
-        if manifest_clip_names is not None
-        else None
-    )
+    name_to_pos: dict[str, int] | None = None
+    if manifest_clip_names is not None:
+        name_to_pos = {}
+        for idx, nm in enumerate(manifest_clip_names):
+            if not isinstance(nm, str) or not nm:
+                raise ValueError(f"Blacklist {p}: missing or invalid manifest clip name at row {idx}: {nm!r}")
+            if nm in name_to_pos:
+                raise ValueError(f"Blacklist {p}: duplicate manifest clip name {nm!r}")
+            name_to_pos[nm] = idx
     src_to_pos: dict[int, int] | None = None
     if manifest_source_ids is not None:
         src_to_pos = {int(sid): idx for idx, sid in enumerate(manifest_source_ids)}
@@ -144,16 +149,32 @@ def resolve_clip_blacklist(
                 )
         return indices
 
-    if p.suffix.lower() == ".jsonl":
+    _COLLECTION_POS_KEYS = ("excluded_clips", "clip_indices", "clips")
+    _ROW_SCALAR_KEYS = ("clip_idx", "idx", "index", "source_clip_id", "id", "clip_id")
+    parsed_doc: object = None
+    is_jsonl_rows = False
+    try:
+        parsed_doc = json.loads(text)
+    except json.JSONDecodeError:
+        is_jsonl_rows = True
+    if not is_jsonl_rows and isinstance(parsed_doc, dict):
+        has_collection = any(k in parsed_doc for k in (*_COLLECTION_POS_KEYS, "clip_ids", "source_clip_ids"))
+        if not has_collection and any(k in parsed_doc for k in _ROW_SCALAR_KEYS):
+            is_jsonl_rows = True
+    elif not is_jsonl_rows and isinstance(parsed_doc, int) and not isinstance(parsed_doc, bool):
+        is_jsonl_rows = True
+
+    if is_jsonl_rows:
+        rows = (
+            [parsed_doc]
+            if parsed_doc is not None
+            else [json.loads(line.strip()) for line in text.splitlines() if line.strip()]
+        )
         pos_only: set[int] = set()
         src_only: set[int] = set()
         name_only: list[str] = []
         paired_entries: list[tuple[int, str]] = []
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            row = json.loads(line)
+        for row in rows:
             if isinstance(row, int) and not isinstance(row, bool):
                 pos_only.add(int(row))
                 continue
@@ -201,6 +222,10 @@ def resolve_clip_blacklist(
                     out.add(name_to_pos[nm])
         if paired_entries:
             if manifest_clip_names is None or name_to_pos is None:
+                if require_manifest_names:
+                    raise ValueError(
+                        f"Blacklist {p} declares positional clip names and requires manifest_clip_names"
+                    )
                 out |= _check_bounds({pos for pos, _ in paired_entries})
             else:
                 any_name_present = any(nm in name_to_pos for _, nm in paired_entries)
@@ -222,7 +247,7 @@ def resolve_clip_blacklist(
                 # Else: 0 declared names exist in this manifest (already-clean subset) -> 0 exclusions!
         return out, actual_sha
 
-    doc = json.loads(text)
+    doc = parsed_doc
     if isinstance(doc, list):
         if not doc:
             return set(), actual_sha
@@ -235,11 +260,14 @@ def resolve_clip_blacklist(
     if not isinstance(doc, dict):
         raise ValueError(f"Unsupported blacklist JSON payload in {p}")
 
-    has_pos_list = "excluded_clips" in doc or "clip_indices" in doc
-    raw_pos_items = doc.get("excluded_clips", doc.get("clip_indices"))
+    pos_key = next((k for k in _COLLECTION_POS_KEYS if k in doc), None)
+    has_pos_list = pos_key is not None
+    raw_pos_items = doc.get(pos_key) if pos_key is not None else None
     raw_names = doc.get("clip_ids")
     raw_src_ids = doc.get("source_clip_ids")
-    declared_total = doc.get("total_clips")
+    declared_total = doc.get("total_clips", doc.get("total_packed_clips"))
+    if not has_pos_list and raw_names is None and raw_src_ids is None:
+        raise ValueError(f"Unrecognized blacklist JSON object keys in {p}: {sorted(doc.keys())}")
 
     has_names = isinstance(raw_names, list) and len(raw_names) > 0
     if has_names and any(not isinstance(x, str) or not x for x in raw_names):
@@ -247,7 +275,7 @@ def resolve_clip_blacklist(
 
     if has_pos_list:
         if not isinstance(raw_pos_items, list):
-            raise ValueError(f"Blacklist {p} 'excluded_clips'/'clip_indices' must be a list")
+            raise ValueError(f"Blacklist {p} {pos_key!r} must be a list")
         pos_list = [_strict_int(x, label="blacklist entry") for x in raw_pos_items]
     else:
         pos_list = []
@@ -255,10 +283,14 @@ def resolve_clip_blacklist(
     if has_pos_list and has_names:
         if len(pos_list) != len(raw_names):
             raise ValueError(
-                f"Blacklist {p} length mismatch between excluded_clips ({len(pos_list)}) "
+                f"Blacklist {p} length mismatch between {pos_key} ({len(pos_list)}) "
                 f"and clip_ids ({len(raw_names)})"
             )
         if manifest_clip_names is None or name_to_pos is None:
+            if require_manifest_names:
+                raise ValueError(
+                    f"Blacklist {p} declares positional clip_ids and requires manifest_clip_names"
+                )
             return _check_bounds(set(pos_list)), actual_sha
 
         is_declared_full = (

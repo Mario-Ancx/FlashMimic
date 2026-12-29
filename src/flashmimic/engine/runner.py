@@ -1595,13 +1595,19 @@ def _extract_manifest_clip_names(manifest_path: Path | str | None) -> list[str] 
     clips = doc.get("clips") if isinstance(doc, Mapping) else None
     if not isinstance(clips, list) or not clips:
         return None
+    if not any(isinstance(c, Mapping) and "id" in c for c in clips):
+        return None
     out: list[str] = []
-    for c in clips:
-        if not isinstance(c, Mapping):
-            return None
-        val = c.get("id")
+    seen: set[str] = set()
+    for row_idx, c in enumerate(clips):
+        val = c.get("id") if isinstance(c, Mapping) else None
         if not isinstance(val, str) or not val:
-            return None
+            raise ValueError(
+                f"Manifest {p} clip[{row_idx}] is missing a valid non-empty string 'id' (got {val!r})"
+            )
+        if val in seen:
+            raise ValueError(f"Manifest {p} contains duplicate clip 'id': {val!r}")
+        seen.add(val)
         out.append(val)
     return out
 
@@ -1868,6 +1874,7 @@ def _resolve_configured_exclusions(
             manifest_clip_names=manifest_clip_names,
             manifest_source_ids=corpus_clip_ids,
             num_clips=num_clips,
+            require_manifest_names=num_clips is not None,
         )
         excl |= bl_excl
     if num_clips is not None and any(c < 0 or c >= int(num_clips) for c in excl):

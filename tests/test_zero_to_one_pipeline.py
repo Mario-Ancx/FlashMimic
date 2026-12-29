@@ -1814,3 +1814,181 @@ def test_p1_7_and_p2_all_six_defects_closed(tmp_path: Path, monkeypatch: pytest.
         {"frames": [], "self_collision": {"max_rows": 32, "margin": 0.006, "extra_custom": 1, "pair_margin_overrides": {}}}
     )
     assert san["self_collision"] == {"max_rows": 32, "margin": 0.006}
+
+
+def test_r2_lean_fixes_names_blacklist_t800_shards_and_type_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concise unit tests covering the 4 lean Round 2 fixes."""
+    import shutil
+    import types
+    import flashmimic.data.retarget_t800_emr as em
+    from flashmimic.config import load_config
+    from flashmimic.data.kinematics import compute_fk_motion_fields, load_kinematics_model, official_resampled_frame_count
+    from flashmimic.data.motion_store import SMPL_SHAPES, validate_manifest
+    from flashmimic.data.robot_motions import ROBOT_FIELD_SHAPES
+    from flashmimic.data.smpl_motions import convert_official_smpl
+    from flashmimic.engine.motion import resolve_clip_blacklist
+    from flashmimic.engine.runner import (
+        AssetSpec,
+        _build_verified_sampler,
+        _extract_manifest_clip_names,
+        validate_training_config,
+    )
+
+    # Fix 1: missing/duplicate clip 'id' must raise instead of silently falling back to raw positions.
+    bl_named = tmp_path / "bl_packed.json"
+    bl_named.write_text(
+        json.dumps({"total_packed_clips": 4, "excluded_clips": [1], "clip_ids": ["b__A020"]}),
+        encoding="utf-8",
+    )
+    bad_mf = tmp_path / "missing_id.json"
+    bad_mf.write_text(
+        json.dumps(
+            {
+                "clips": [
+                    {"id": "b__A020", "num_frames": 3},
+                    {"id": "a__A001", "num_frames": 3},
+                    {"num_frames": 3},
+                    {"id": "z__A001", "num_frames": 3},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="missing a valid non-empty string 'id'"):
+        _extract_manifest_clip_names(bad_mf)
+    cfg = load_config("configs/g1_default.yaml", clip_blacklist=bl_named, clip_blacklist_sha256=_sha256_file(bl_named))
+    cfg["flashmimic"]["expected_active_clips"] = None
+    res = validate_training_config(cfg, allow_uniform_fallback=True, require_runnable=True)
+    ref = torch.zeros((12, 9), dtype=torch.float32)
+    ends = np.array([3, 6, 9, 12], dtype=np.int64)
+    with pytest.raises(ValueError, match="missing a valid non-empty string 'id'"):
+        _build_verified_sampler(res, ref, ends, AssetSpec(motion_ref=ref, motion_ends=ends, motion_manifest_path=bad_mf), device="cpu")
+    with pytest.raises(ValueError, match="requires manifest_clip_names"):
+        resolve_clip_blacklist(bl_named, manifest_clip_names=None, num_clips=4, require_manifest_names=True)
+
+    # Fix 2: suffix-independent single-record JSON/JSONL, {"clips": [1]}, and fail-closed unknown object keys.
+    b_jsonl = tmp_path / "b.jsonl"
+    b_json = tmp_path / "b.json"
+    b_jsonl.write_text('{"clip_idx": 1}\n', encoding="utf-8")
+    b_json.write_bytes(b_jsonl.read_bytes())
+    assert resolve_clip_blacklist(b_jsonl, num_clips=4)[0] == resolve_clip_blacklist(b_json, num_clips=4)[0] == {1}
+    clips_bl = tmp_path / "clips_key.json"
+    clips_bl.write_text(json.dumps({"clips": [1]}), encoding="utf-8")
+    assert resolve_clip_blacklist(clips_bl, num_clips=4)[0] == {1}
+    unknown_bl = tmp_path / "unknown.json"
+    unknown_bl.write_text(json.dumps({"unexpected_key": [1]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unrecognized blacklist JSON object keys"):
+        resolve_clip_blacklist(unknown_bl, num_clips=4)
+
+    # Fix 4a: total_packed_clips cardinality, non-50 Hz SMPL fallback grid, bool rejection, and split alias normalization.
+    with pytest.raises(ValueError, match="positional/name binding mismatch"):
+        resolve_clip_blacklist(bl_named, manifest_clip_names=["x0", "x1", "x2", "x3"])
+    assert resolve_clip_blacklist(bl_named, manifest_clip_names=["clean_0", "clean_1"])[0] == set()
+    for n_src, exp_n50 in ((31, 50), (2296, 3825)):
+        assert official_resampled_frame_count(n_src, 30.0, 50.0) == exp_n50
+        smpl_out, has_smpl = convert_official_smpl({"fps": 30, "pose_aa": np.zeros((n_src, 72))}, exp_n50)
+        assert has_smpl and smpl_out["smpl_pose"].shape == (exp_n50, 72)
+
+    in_dir = tmp_path / "raw4"
+    in_dir.mkdir()
+    for i, nm in enumerate(["a__A001", "b__A020", "c__A021", "z__A001"]):
+        rp, rq, jp = _synthetic_trajectory(G1, 32 + 2 * i, phase=0.2 * i, fps=50.0)
+        np.savez(in_dir / f"{nm}.npz", fps=np.int32(50), root_pos=rp, root_quat=rq, joint_pos=jp)
+    store4 = tmp_path / "store4"
+    mmap4 = tmp_path / "mmap4"
+    assert cli_prepare_data.main(["from-joints", "--robot", "g1", "--input", str(in_dir), "--output", str(store4), "--mmap", str(mmap4)]) == 0
+    m4_path = store4 / "manifest.json"
+    m4_doc = json.loads(m4_path.read_text(encoding="utf-8"))
+    for c in m4_doc["clips"]:
+        c["source_idx"] = c.pop("source_clip_id")
+    alt_p = store4 / "alt_idx.json"
+    alt_p.write_text(json.dumps(m4_doc), encoding="utf-8")
+    assert cli_prepare_data.main(["split", "--manifest", str(alt_p), "--split", "train", "--output", str(tmp_path / "split_out")]) == 0
+    sp_doc = json.loads((tmp_path / "split_out/manifest.json").read_text(encoding="utf-8"))
+    validate_manifest(sp_doc)
+    assert all("source_clip_id" in c and "source_idx" not in c for c in sp_doc["clips"])
+
+    md_p = mmap4 / "metadata.json"
+    md = json.loads(md_p.read_text(encoding="utf-8"))
+    md["clip_source_ids"][1] = True
+    md_p.write_text(json.dumps(md), encoding="utf-8")
+    with pytest.raises(ValueError, match="clip_source_ids"):
+        cli_prepare_data.main(["verify", "--manifest", str(m4_path), "--mmap", str(mmap4), "--receipt", str(tmp_path / "v.json")])
+    with pytest.raises(ValueError, match="clip_source_ids"):
+        build_core_index(m4_path, tmp_path / "c.json", mmap_dir=mmap4, num_prototypes=2)
+
+    # Fix 3: T800 shard rerun clears stale outputs & merge rejects cross-mode overlap and extra shard status.
+    def _make_paired(dst: Path, x_val: float) -> Path:
+        (dst / "clips").mkdir(parents=True)
+        gm = load_kinematics_model(G1)
+        clips_out = []
+        for idx, cid in enumerate(["a__A001", "b__A020", "c__A021", "z__A001"]):
+            rp, rq, jp = _synthetic_trajectory(G1, 30, phase=0.1 * idx, fps=50.0)
+            tr = np.zeros((30, 3), dtype=np.float32)
+            tr[:, 0] = x_val
+            smpl = {
+                "smpl_pose": np.zeros((30, 72), dtype=np.float32),
+                "smpl_joints": np.zeros((30, 24, 3), dtype=np.float32),
+                "smpl_transl": tr,
+                "smpl_root_quat_w": np.tile(np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32), (30, 1)),
+            }
+            rel = f"clips/{idx:06d}.npz"
+            np.savez(dst / rel, fps=np.int32(50), **compute_fk_motion_fields(G1, rp, rq, jp, fps=50.0, model=gm, smpl_fields=smpl))
+            clips_out.append({"id": cid, "source_clip_id": idx, "path": rel, "num_frames": 30, "fps": 50, "sha256": _sha256_file(dst / rel), "has_smpl": True})
+        mp = dst / "manifest.json"
+        mp.write_text(
+            json.dumps({
+                "schema": "unilab.sonic.motion", "version": 1, "fps": 50,
+                "joint_order": list(G1.joints), "body_order": list(G1.bodies),
+                "fields": [{"name": k, "dtype": "float32", "shape": ["num_frames", *t]} for k, t in (ROBOT_FIELD_SHAPES | SMPL_SHAPES).items()],
+                "clips": clips_out,
+            }),
+            encoding="utf-8",
+        )
+        return mp
+
+    m1 = _make_paired(tmp_path / "p1", 0.0)
+    m2 = _make_paired(tmp_path / "p2", 0.4)
+
+    class Solver:
+        def __init__(self, *a, **kw):
+            self.model = types.SimpleNamespace(joint_names=list(T800.joints))
+        def frames(self, hm):
+            return hm
+        def retarget_frames(self, frames_list, fps, **kw):
+            return [np.column_stack([np.full(h.num_frames, h.x), np.zeros(h.num_frames), np.full(h.num_frames, 0.9), np.ones(h.num_frames), np.zeros((h.num_frames, 3 + T800.dof))]) for h in frames_list], {}
+        def sanity(self, q):
+            return {"nonfinite": False, "limit_violation_config": 0.0}
+
+    fake_solvers = types.SimpleNamespace(configure_jax_env=lambda: None, set_cpu_device_count=lambda n: None)
+    fake_emr = types.ModuleType("emr")
+    fake_emr.solvers = fake_solvers
+    monkeypatch.setitem(sys.modules, "emr", fake_emr)
+    monkeypatch.setitem(sys.modules, "emr.solvers", fake_solvers)
+    monkeypatch.setitem(sys.modules, "emr.solvers.jax_setup", types.SimpleNamespace(trim_heap=lambda: None))
+    monkeypatch.setattr(em, "get_t800_retargeter_class", lambda: Solver)
+    monkeypatch.setattr(em, "load_smpl_npz_to_human_motion", lambda p, sanitize=True: types.SimpleNamespace(num_frames=30, x=float(np.load(p)["smpl_transl"][0, 0])))
+
+    out_s = tmp_path / "t800_rerun"
+    for s_i in (0, 1):
+        em.retarget_manifest_to_t800(m1, out_s, shard=f"{s_i}/2", build_store=True)
+    for s_i in (0, 1):
+        em.retarget_manifest_to_t800(m2, out_s, shard=f"{s_i}/2", build_store=False)
+    assert not (out_s / "shards/shard_000_of_002/motion-store").exists()
+    em.merge_t800_shards(out_s, source_manifest=m2)
+    assert float(np.load(out_s / "motion-store/clips/000000.npz")["smpl_transl"][0, 0]) == pytest.approx(0.4, abs=1e-5)
+
+    mix_s = tmp_path / "t800_mix"
+    em.retarget_manifest_to_t800(m1, mix_s, shard="0/2", build_store=True)
+    em.retarget_manifest_to_t800(m1, mix_s, shard="1/2", build_store=False)
+    shutil.copy(mix_s / "shards/shard_000_of_002/chunks_s000/chunk_0000.npz", mix_s / "shards/shard_001_of_002/chunks_s001/chunk_0001.npz")
+    with pytest.raises(ValueError, match="Duplicate global clip index"):
+        em.merge_t800_shards(mix_s, source_manifest=m1)
+    (mix_s / "shards/shard_001_of_002/chunks_s001/chunk_0001.npz").unlink()
+    extra_d = mix_s / "shards/shard_002_of_002"
+    extra_d.mkdir()
+    shutil.copy(mix_s / "shards/shard_000_of_002/shard_status.json", extra_d / "shard_status.json")
+    with pytest.raises(ValueError, match="Duplicate or extra T800 shard_status.json"):
+        em.merge_t800_shards(mix_s, source_manifest=m1)

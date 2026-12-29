@@ -137,6 +137,7 @@ def _verify_mmap_for_core_features(
     if "clip_source_ids" in meta:
         if (
             not isinstance(meta["clip_source_ids"], list)
+            or any(type(x) is not int for x in meta["clip_source_ids"])
             or manifest_src_ids is None
             or meta["clip_source_ids"] != manifest_src_ids
         ):

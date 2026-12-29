@@ -47,13 +47,14 @@ def _axis_angle_to_quat_wxyz(axis_angle: np.ndarray) -> np.ndarray:
 
 def _official_lerp_pose(pose: np.ndarray, src_fps: float, target_fps: float = 50.0) -> np.ndarray:
     """Match ``Humanoid_Batch.interploate_pose(None, pose, src_fps, target_fps)`` time grid."""
+    from .kinematics import official_resampled_frame_count
+
     n_src = int(pose.shape[0])
     if n_src < 2:
         return np.ascontiguousarray(pose, dtype=np.float32)
     duration = (n_src - 1) * (1.0 / float(src_fps))
-    step = np.float32(1.0 / float(target_fps))
-    n_tgt = int(math.ceil(float(np.float32(duration)) / float(step)))
-    times = np.arange(n_tgt, dtype=np.float64) * float(step)
+    n_tgt = official_resampled_frame_count(n_src, float(src_fps), float(target_fps))
+    times = np.arange(n_tgt, dtype=np.float64) / float(target_fps)
     phase = np.clip(times / max(duration, 1e-12), 0.0, 1.0)
     pos = phase * float(n_src - 1)
     idx0 = np.floor(pos).astype(np.int64)
