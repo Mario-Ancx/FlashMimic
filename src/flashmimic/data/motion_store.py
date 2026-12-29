@@ -391,8 +391,66 @@ def _load_exclusion_clip_ids(blacklist_path: str | Path | None) -> set[str]:
     return out
 
 
+# Canonical 40 default exclusion substrings from upstream GR00T-WholeBodyControl
+# filter_and_copy_bones_data.py (matched case-insensitively on "<parent_dir>/<filename>"),
+# reducing the 142,220-clip raw BONES-SEED G1 inventory to 129,785 clips before the 5 jump drops.
+OFFICIAL_BONES_FILTER_KEYWORDS: tuple[str, ...] = (
+    "bed",
+    "bike",
+    "chair",
+    "climb",
+    "com_up_50cm",
+    "sitting",
+    "step_on",
+    "seat",
+    "table",
+    "_sit_",
+    "sit_",
+    "ladder",
+    "crutch",
+    "_bed_",
+    "_ride_",
+    "scooter",
+    "stepdown",
+    "acrobatics_",
+    "box_HSPU",
+    "cartwheel",
+    "50cm_box_",
+    "on_box",
+    "fall_from",
+    "handstand_ff_",
+    "on_1m",
+    "form_box",
+    "off_1m",
+    "230m",
+    "jump_over_obstacle_",
+    "lift_crate_come_up_",
+    "jump_to_shoulder_roll",
+    "kozak_dance",
+    "stair",
+    "handstand",
+    "box_jump",
+    "monkey_jump",
+    "safety_roll",
+    "box_dips",
+    "walking_on_edge",
+    "push_obstacle",
+)
+
+
+def should_filter_bones_path(
+    path: Path,
+    keywords: tuple[str, ...] | list[str] = OFFICIAL_BONES_FILTER_KEYWORDS,
+) -> bool:
+    """Apply upstream ``filter_and_copy_bones_data.py`` lowercase parent/filename substring rule."""
+    target = f"{path.parent.name}/{path.name}".lower()
+    return any(str(kw).lower() in target for kw in keywords)
+
+
 def _build_autodiscover_bones(args):
     """Build a G1 50 Hz motion store directly from an unmodified upstream BONES-SEED CSV tree."""
+    import sys
+
     from flashmimic.robots import G1
     from .kinematics import (
         compute_fk_motion_fields,
@@ -406,66 +464,105 @@ def _build_autodiscover_bones(args):
     if not csv_root.is_dir():
         raise NotADirectoryError(f"--csv-root directory not found: {csv_root}")
 
-    csv_files = sorted(csv_root.rglob("*.csv"), key=lambda p: p.relative_to(csv_root).as_posix())
-    if not csv_files:
+    discovered_csvs = list(csv_root.rglob("*.csv"))
+    if not discovered_csvs:
         raise FileNotFoundError(f"No *.csv files found under {csv_root}")
 
+    # Check duplicate stems fail-closed and sort strictly by canonical case-sensitive motion ID (stem).
+    by_stem: dict[str, Path] = {}
+    for p in sorted(discovered_csvs, key=lambda x: x.relative_to(csv_root).as_posix()):
+        if p.stem in by_stem:
+            raise ValueError(
+                f"Duplicate clip stem {p.stem!r} discovered under {csv_root}: "
+                f"{by_stem[p.stem]} vs {p}"
+            )
+        by_stem[p.stem] = p
+    csv_files = [by_stem[stem] for stem in sorted(by_stem.keys())]
+
+    keep_jumps = bool(getattr(args, "keep_known_jumps", False) or getattr(args, "for_t800", False))
     excluded_ids: set[str] = set()
-    if not getattr(args, "keep_known_jumps", False):
+    if not keep_jumps:
         excluded_ids.update(KNOWN_G1_JUMP_CLIP_IDS)
     excluded_ids.update(_load_exclusion_clip_ids(getattr(args, "blacklist", None)))
 
-    raw_kw = getattr(args, "filter_keywords", None)
-    keywords: list[str] = []
-    if raw_kw:
-        keywords = [tok.strip().lower() for tok in str(raw_kw).split(",") if tok.strip()]
-
+    # Apply exact 40-keyword official filter by default (or load directly from --official-root).
+    use_official_filter = not bool(getattr(args, "no_official_filter", False))
+    active_filter_keywords: list[str] = list(OFFICIAL_BONES_FILTER_KEYWORDS) if use_official_filter else []
     official_filter_fn = None
-    official_defaults: list[str] = []
+
     if getattr(args, "official_root", None):
         import importlib
 
-        source = Path(args.official_root) / "gear_sonic/data_process/filter_and_copy_bones_data.py"
-        if source.is_file():
-            mod = importlib.import_module("gear_sonic.data_process.filter_and_copy_bones_data")
-            official_filter_fn = mod.should_filter_out
-            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
-                if (
-                    isinstance(node, ast.Call)
-                    and node.args
-                    and isinstance(node.args[0], ast.Constant)
-                    and node.args[0].value == "--filter-keywords"
-                ):
-                    official_defaults = ast.literal_eval(
-                        next(k.value for k in node.keywords if k.arg == "default")
-                    )
+        off_root = Path(args.official_root).expanduser().resolve(strict=True)
+        source = off_root / "gear_sonic/data_process/filter_and_copy_bones_data.py"
+        if not source.is_file():
+            raise FileNotFoundError(f"Official filter script not found under --official-root: {source}")
+        off_str = str(off_root)
+        if off_str not in sys.path:
+            sys.path.insert(0, off_str)
+        mod = importlib.import_module("gear_sonic.data_process.filter_and_copy_bones_data")
+        actual_mod_file = Path(mod.__file__).resolve()
+        if actual_mod_file != source.resolve():
+            raise ValueError(
+                f"Wrong official import source for filter_and_copy_bones_data: "
+                f"{actual_mod_file} != {source.resolve()}"
+            )
+        official_filter_fn = mod.should_filter_out
+        parsed_defaults: list[str] = []
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Call)
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value == "--filter-keywords"
+            ):
+                parsed_defaults = ast.literal_eval(
+                    next(k.value for k in node.keywords if k.arg == "default")
+                )
+        if parsed_defaults and use_official_filter:
+            active_filter_keywords = list(parsed_defaults)
+
+    raw_kw = getattr(args, "filter_keywords", None)
+    extra_keywords: list[str] = []
+    if raw_kw:
+        extra_keywords = [tok.strip().lower() for tok in str(raw_kw).split(",") if tok.strip()]
 
     smpl_index: dict[str, Path] = {}
     if getattr(args, "smpl_root", None):
         smpl_root = Path(args.smpl_root).expanduser().resolve(strict=True)
-        for p in sorted(smpl_root.rglob("*.pkl")):
+        if not smpl_root.is_dir():
+            raise NotADirectoryError(f"--smpl-root directory not found: {smpl_root}")
+        for p in sorted(smpl_root.rglob("*.pkl"), key=lambda x: x.relative_to(smpl_root).as_posix()):
+            if p.name == "metadata.pkl":
+                continue
+            if p.stem in smpl_index:
+                raise ValueError(
+                    f"Duplicate SMPL stem {p.stem!r} discovered under {smpl_root}: "
+                    f"{smpl_index[p.stem]} vs {p}"
+                )
             smpl_index[p.stem] = p
 
     selected: list[Path] = []
-    seen_stems: set[str] = set()
     dropped_jumps = 0
     dropped_filtered = 0
     for p in csv_files:
         cid = p.stem
+        rel_parent_name = f"{p.parent.name}/{p.name}"
+        if active_filter_keywords:
+            if official_filter_fn is not None:
+                if official_filter_fn(rel_parent_name, active_filter_keywords):
+                    dropped_filtered += 1
+                    continue
+            elif should_filter_bones_path(p, active_filter_keywords):
+                dropped_filtered += 1
+                continue
+        rel_str = p.relative_to(csv_root).as_posix()
+        if extra_keywords and any(kw in rel_str.lower() for kw in extra_keywords):
+            dropped_filtered += 1
+            continue
         if cid in excluded_ids:
             dropped_jumps += 1
             continue
-        rel_str = p.relative_to(csv_root).as_posix()
-        if official_filter_fn is not None and official_defaults:
-            if official_filter_fn(f"{p.parent.name}/{p.name}", official_defaults):
-                dropped_filtered += 1
-                continue
-        if keywords and any(kw in rel_str.lower() for kw in keywords):
-            dropped_filtered += 1
-            continue
-        if cid in seen_stems:
-            raise ValueError(f"Duplicate clip stem {cid!r} discovered under {csv_root}")
-        seen_stems.add(cid)
         selected.append(p)
 
     if not selected:
@@ -484,13 +581,14 @@ def _build_autodiscover_bones(args):
     src_fps = float(getattr(args, "src_fps", 120.0))
     stride = int(getattr(args, "stride", 4))
     quat_order = str(getattr(args, "quat_order", "xyzw"))
+    velocity_mode = str(getattr(args, "velocity_mode", "official"))
 
     started = time.time()
     clips: list[dict[str, object]] = []
     for index, csv_path in enumerate(selected):
         rp_raw, rq_raw, jp_raw = load_csv_trajectory(csv_path, G1, quat_order=quat_order)
         rp_50, rq_50, jp_50 = resample_joint_trajectory(
-            rp_raw, rq_raw, jp_raw, src_fps=src_fps, dst_fps=50.0, stride=stride
+            rp_raw, rq_raw, jp_raw, src_fps=src_fps, dst_fps=50.0, stride=stride, grid="official"
         )
         smpl_fields = None
         has_smpl = False
@@ -500,7 +598,14 @@ def _build_autodiscover_bones(args):
 
             smpl_fields, has_smpl = load_official_smpl(smpl_path, len(rp_50), humanoid=None)
         fields = compute_fk_motion_fields(
-            G1, rp_50, rq_50, jp_50, fps=50.0, model=model, smpl_fields=smpl_fields
+            G1,
+            rp_50,
+            rq_50,
+            jp_50,
+            fps=50.0,
+            model=model,
+            smpl_fields=smpl_fields,
+            velocity_mode=velocity_mode,
         )
         rel = f"clips/{index:06d}.npz"
         clip_path = output / rel
@@ -535,9 +640,14 @@ def _build_autodiscover_bones(args):
         "metadata": {
             "materializer": "flashmimic.data.motion_store",
             "mode": "upstream_bones_autodiscover",
+            "ordering": "case_sensitive_stem",
+            "official_filter_applied": bool(active_filter_keywords),
+            "official_filter_keyword_count": len(active_filter_keywords),
+            "kept_known_jumps": keep_jumps,
             "src_fps": src_fps,
             "stride": stride,
             "quat_order": quat_order,
+            "velocity_mode": velocity_mode,
             "source_count": len(clips),
             "dropped_excluded_ids": dropped_jumps,
             "dropped_filtered": dropped_filtered,
@@ -729,8 +839,11 @@ def mmap(args):
         "effective_body_order": manifest["body_order"],
         "fields": entries,
     }
-    if all(type(c.get("source_clip_id")) is int for c in manifest["clips"]):
-        metadata["clip_source_ids"] = [int(c["source_clip_id"]) for c in manifest["clips"]]
+    from flashmimic.engine.motion import extract_manifest_source_ids
+
+    manifest_src_ids = extract_manifest_source_ids(manifest["clips"], path_label=str(manifest_path))
+    if manifest_src_ids is not None:
+        metadata["clip_source_ids"] = manifest_src_ids
     write_json(output / "metadata.json", metadata)
     write_json(
         output / "trusted-receipt.json",
@@ -825,15 +938,20 @@ def verify(args):
             or set(metadata.get("fields", {})) != set(shapes)
         ):
             raise ValueError("mmap metadata identity mismatch")
+        from flashmimic.engine.motion import extract_manifest_source_ids
+
+        manifest_src_ids = extract_manifest_source_ids(manifest["clips"], path_label=str(manifest_path))
         if "clip_source_ids" in metadata:
-            manifest_src_ids = [
-                c.get("source_clip_id") for c in manifest["clips"] if "source_clip_id" in c
-            ]
             if (
-                len(manifest_src_ids) != len(manifest["clips"])
+                not isinstance(metadata["clip_source_ids"], list)
+                or manifest_src_ids is None
                 or metadata["clip_source_ids"] != manifest_src_ids
             ):
                 raise ValueError("mmap clip_source_ids mismatch with manifest")
+        elif manifest_src_ids is not None:
+            raise ValueError(
+                f"mmap metadata missing clip_source_ids required to match manifest source IDs: {metadata_path}"
+            )
         for key, tail in shapes.items():
             entry = metadata["fields"][key]
             expected_rel = f"arrays/{key}.npy"
@@ -972,8 +1090,16 @@ def from_joints(args):
         )
         smpl_fields = loaded["smpl_fields"] if (loaded["has_smpl"] and len(loaded["root_pos"]) == len(rp_50)) else None
         has_smpl = smpl_fields is not None
+        velocity_mode = str(getattr(args, "velocity_mode", "gradient"))
         fields = compute_fk_motion_fields(
-            spec, rp_50, rq_50, jp_50, fps=50.0, model=model, smpl_fields=smpl_fields
+            spec,
+            rp_50,
+            rq_50,
+            jp_50,
+            fps=50.0,
+            model=model,
+            smpl_fields=smpl_fields,
+            velocity_mode=velocity_mode,
         )
         rel = f"clips/{idx:06d}.npz"
         clip_path = output / rel
@@ -1170,6 +1296,9 @@ def lafan1_cmd(args):
         dst_fps=50,
         window_frames=args.window_frames,
         quat_order=args.quat_order,
+        velocity_mode=args.velocity_mode,
+        order_file=args.order_file,
+        strict_canonical=bool(args.strict_canonical),
         build_mmap=bool(args.mmap),
         xml_path=args.xml_path,
     )
@@ -1188,6 +1317,18 @@ def retarget_t800_cmd(args):
         build_store=not bool(args.no_store),
         build_mmap=bool(args.mmap),
         sanitize=not bool(args.no_sanitize),
+        xml_path=args.xml_path,
+    )
+    print(json.dumps(summary, indent=2), flush=True)
+
+
+def merge_t800_shards_cmd(args):
+    from .retarget_t800_emr import merge_t800_shards
+
+    summary = merge_t800_shards(
+        args.output,
+        source_manifest=args.manifest,
+        build_mmap=bool(args.mmap),
         xml_path=args.xml_path,
     )
     print(json.dumps(summary, indent=2), flush=True)
@@ -1221,10 +1362,17 @@ def main(argv: list[str] | None = None):
     generate.add_argument("--smpl-root", default=None)
     generate.add_argument("--blacklist", default=None)
     generate.add_argument("--filter-keywords", default=None)
+    generate.add_argument("--no-official-filter", action="store_true")
     generate.add_argument("--keep-known-jumps", action="store_true")
+    generate.add_argument(
+        "--for-t800",
+        action="store_true",
+        help="Retain the 5 G1-only jump clips so all 129,778 paired SMPL clips are preserved for T800 retargeting.",
+    )
     generate.add_argument("--src-fps", type=float, default=120.0)
     generate.add_argument("--stride", type=int, default=4)
     generate.add_argument("--quat-order", choices=("xyzw", "wxyz"), default="xyzw")
+    generate.add_argument("--velocity-mode", choices=("official", "gradient"), default="official")
     generate.add_argument("--xml-path", default=None)
     generate.add_argument("--mmap", default=None)
     generate.add_argument("--workers", type=int, default=8)
@@ -1240,6 +1388,7 @@ def main(argv: list[str] | None = None):
     fj.add_argument("--robot", default="g1", help="Target robot: g1 | t800 (or full RobotSpec name)")
     fj.add_argument("--fps", type=float, default=50.0)
     fj.add_argument("--quat-order", choices=("auto", "wxyz", "xyzw"), default="auto")
+    fj.add_argument("--velocity-mode", choices=("gradient", "official"), default="gradient")
     fj.add_argument("--xml-path", default=None)
     fj.add_argument("--mmap", default=None, help="Optional output directory to also materialize global mmap sidecar")
     fj.set_defaults(run=from_joints)
@@ -1298,6 +1447,13 @@ def main(argv: list[str] | None = None):
     lf.add_argument("--src-fps", type=float, default=30.0)
     lf.add_argument("--window-frames", type=int, default=500)
     lf.add_argument("--quat-order", choices=("xyzw", "wxyz"), default="xyzw")
+    lf.add_argument("--velocity-mode", choices=("official", "gradient"), default="official")
+    lf.add_argument("--order-file", default=None, help="Optional sha256sum/stem order manifest (e.g. sha40.txt)")
+    lf.add_argument(
+        "--strict-canonical",
+        action="store_true",
+        help="Enforce exact 40 canonical LAFAN1 G1 CSV stems and 30 Hz -> 50 Hz frame counts (264,705 -> 441,120).",
+    )
     lf.add_argument("--mmap", action="store_true")
     lf.add_argument("--xml-path", default=None)
     lf.set_defaults(run=lafan1_cmd)
@@ -1316,6 +1472,16 @@ def main(argv: list[str] | None = None):
     rt.add_argument("--no-sanitize", action="store_true")
     rt.add_argument("--xml-path", default=None)
     rt.set_defaults(run=retarget_t800_cmd)
+
+    mt = sub.add_parser(
+        "merge-t800-shards",
+        help="Verify complete disjoint T800 shard coverage and publish the canonical (num_frames, id) store.",
+    )
+    mt.add_argument("--manifest", required=True, help="Original paired source manifest.json")
+    mt.add_argument("--output", required=True, help="T800 output directory containing shards/shard_*_of_*")
+    mt.add_argument("--mmap", action="store_true")
+    mt.add_argument("--xml-path", default=None)
+    mt.set_defaults(run=merge_t800_shards_cmd)
 
     td = sub.add_parser(
         "terrain-demo",
@@ -1338,8 +1504,16 @@ def main(argv: list[str] | None = None):
         import fcntl
 
         output = Path(args.output).resolve()
-        output.parent.mkdir(parents=True, exist_ok=True)
-        with output.with_name(output.name + ".lock").open("a") as lock:
+        if args.command == "retarget-t800" and "/" in str(args.shard):
+            s_idx, s_tot = (int(x) for x in str(args.shard).split("/", 1))
+            if s_tot > 1:
+                lock_path = output / "shards" / f"shard_{s_idx:03d}_of_{s_tot:03d}.lock"
+            else:
+                lock_path = output.with_name(output.name + ".lock")
+        else:
+            lock_path = output.with_name(output.name + ".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             args.run(args)
 

@@ -650,6 +650,10 @@ class AnalyticalTerrainTable:
             quat = np.ascontiguousarray(arc["clip_box_quat"], dtype=np.float32)
             half = np.ascontiguousarray(arc["clip_box_half"], dtype=np.float32)
             active = np.ascontiguousarray(arc["clip_box_active"], dtype=np.float32)
+            if "floor_z" in arc.files:
+                fz_arr = np.asarray(arc["floor_z"], dtype=np.float64)
+                if fz_arr.size != 1 or not math.isfinite(float(fz_arr.item())):
+                    raise ValueError(f"Non-finite or non-scalar floor_z in terrain pack: {p}")
         if pos.ndim != 3 or pos.shape[2] != 3:
             raise ValueError(f"Invalid clip_box_pos shape: {pos.shape}")
         c, k, _ = pos.shape
@@ -704,11 +708,20 @@ class TerrainPack:
         """Load and validate a ``<=12-box`` terrain ``.npz`` directly into a ``TerrainPack``."""
         p = Path(path).resolve(strict=True)
         table = AnalyticalTerrainTable.load(p)
-        resolved_floor_z = 0.0 if floor_z is None else float(floor_z)
-        if floor_z is None:
+        resolved_floor_z = 0.0
+        if floor_z is not None:
+            if isinstance(floor_z, bool) or not isinstance(floor_z, (int, float, np.integer, np.floating)):
+                raise ValueError(f"floor_z must be a finite real number, got {floor_z!r}")
+            resolved_floor_z = float(floor_z)
+        else:
             with np.load(p, allow_pickle=False) as arc:
                 if "floor_z" in arc.files:
-                    resolved_floor_z = float(np.asarray(arc["floor_z"]).item())
+                    fz_arr = np.asarray(arc["floor_z"], dtype=np.float64)
+                    if fz_arr.size != 1:
+                        raise ValueError(f"floor_z must be a scalar in {p}, got shape {fz_arr.shape}")
+                    resolved_floor_z = float(fz_arr.item())
+        if not math.isfinite(resolved_floor_z):
+            raise ValueError(f"floor_z must be finite (no NaN/Inf), got {resolved_floor_z!r}")
         return cls.from_table(
             table,
             clip_to_row=clip_to_row,
@@ -725,6 +738,8 @@ class TerrainPack:
         device: str | torch.device = "cuda:0",
         floor_z: float = 0.0,
     ) -> "TerrainPack":
+        if isinstance(floor_z, bool) or not isinstance(floor_z, (int, float, np.integer, np.floating)) or not math.isfinite(float(floor_z)):
+            raise ValueError(f"floor_z must be finite (no NaN/Inf), got {floor_z!r}")
         dev = torch.device(device)
         if clip_to_row is None:
             c2r = torch.arange(table.num_clips, dtype=torch.int32, device=dev)

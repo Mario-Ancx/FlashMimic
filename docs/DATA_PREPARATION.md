@@ -59,11 +59,11 @@ FlashMimic bundles clean, pure-ID manifests (zero motion frames) directly inside
 
 ### 3.1 Build from Unmodified Upstream BONES-SEED (`bones-studio/seed`)
 
-Download the public BONES-SEED G1 120 Hz CSV archive (and optional `smpl_filtered` archive for T800 retargeting) from HuggingFace (`bones-studio/seed`), then run `flashmimic-prepare-data build` directly — no private selection files are required:
+Download the public BONES-SEED G1 120 Hz CSV archive (and optional `smpl_filtered` archive for T800 retargeting) from HuggingFace (`bones-studio/seed`), then run `flashmimic-prepare-data build` directly — no private selection files are required. By default `build` applies the exact 40-keyword parent/filename filter (`142,220 -> 129,785`), sorts strictly by case-sensitive motion ID (stem), uses the exact upstream `arange(0, (N_30 - 1) / 30, 1 / 50)` time grid and Gaussian `sigma=2` body velocity smoothing, and drops the 5 known `>pi` jump clips (`129,785 -> 129,780`):
 
 ```bash
 # Auto-discover upstream BONES-SEED G1 CSVs (120 Hz -> stride-4 30 Hz -> 50 Hz MuJoCo FK),
-# automatically dropping the 5 known >pi joint-jump clips (129,785 -> 129,780)
+# applying the 40-keyword filter and dropping the 5 known >pi joint-jump clips (129,780 clips)
 uv run flashmimic-prepare-data build \
   --csv-root /path/to/bones_seed/g1/csv \
   --smpl-root /path/to/bones_seed/smpl_filtered \
@@ -78,6 +78,8 @@ uv run flashmimic-prepare-data verify \
   --receipt data/g1_bones_mmap/verify_receipt.json
 ```
 
+> **Building the complete 129,778-clip paired source for EngineAI T800**: pass `--for-t800` (alias for `--keep-known-jumps`) when building the paired SMPL store so the 5 G1-only jump clips are retained (all 129,778 paired clips out of the 129,785 filtered corpus) before running `retarget-t800`. Standard Python `.pkl` files load with stdlib `pickle`; install optional `joblib` only if your upstream SMPL `.pkl` files are joblib-compressed.
+>
 > If you also have a pinned `GEAR-SONIC` checkout (`--official-root` + `--asset-root` + `--selection`), `flashmimic-prepare-data build` still supports exact pinned upstream `OfficialRobotAdapter` materialization.
 
 ### 3.2 Optional: Apply Zero-Leakage 517-Actor `85/5/10` Split
@@ -152,13 +154,15 @@ uv run flashmimic-train \
 
 ## 4. LAFAN1 G1 Upstream Evaluation & Deployment Packs (`lafan1`)
 
-Download the public 30 Hz Unitree G1 LAFAN1 CSVs (e.g., `LAFAN1_Retargeting_Dataset` `g1/*.csv` — 40 clips, 36 columns `[root_pos(3), root_quat_xyzw(4), joint_pos(29)]`), then convert to the canonical **40 full-length 50 Hz clips** (`full-40`) and/or **862 non-overlapping 10 s (500-frame) evaluation windows** (`windows-862`):
+Download the public 30 Hz Unitree G1 LAFAN1 CSVs (`LAFAN1_Retargeting_Dataset` `g1/*.csv` — 40 clips totaling 264,705 30 Hz frames, 36 columns `[root_pos(3), root_quat_xyzw(4), joint_pos(29)]`), then convert onto the exact `arange(0, (N_30 - 1) / 30, 1 / 50)` grid (producing 441,120 50 Hz frames in `full-40` and 862 non-overlapping 10 s / 500-frame windows in `windows-862` sliced directly from the full 50 Hz arrays with bit-exact endpoint velocities):
 
 ```bash
 # Convert upstream 30 Hz LAFAN1 G1 CSVs -> 50 Hz full-40 + windows-862 stores (+ optional mmap)
+# Pass --strict-canonical (and optional --order-file sha40.txt) to verify all 40 canonical clips and lengths
 uv run flashmimic-prepare-data lafan1 \
   --input-dir /path/to/LAFAN1_Retargeting_Dataset/g1 \
   --mode both \
+  --strict-canonical \
   --mmap \
   --output data/lafan1_g1
 
@@ -189,21 +193,35 @@ uv run python deploy/export_motion_pack.py \
 
 ## 5. EngineAI T800 From-Scratch Retargeting (`retarget-t800` via Upstream EMR)
 
-Retarget 50 Hz SMPL-paired clips (e.g. from your BONES-SEED store built with `--smpl-root`) onto **EngineAI T800 (25-DoF)** using unmodified upstream [`Beat-in-our-hearts/EMR`](https://github.com/Beat-in-our-hearts/EMR) (`>=0.2.7`, including `0.2.10+`) and the bundled configuration [`configs/retarget/smplx_to_t800_emr.json`](../configs/retarget/smplx_to_t800_emr.json):
+Retarget the complete 129,778-clip 50 Hz SMPL-paired BONES-SEED source (built with `flashmimic-prepare-data build --for-t800 --smpl-root ...`) onto **EngineAI T800 (25-DoF)** in canonical `(num_frames, id)` order using unmodified upstream [`Beat-in-our-hearts/EMR`](https://github.com/Beat-in-our-hearts/EMR) (`>=0.2.7`, including `0.2.10+`) and the bundled configuration [`configs/retarget/smplx_to_t800_emr.json`](../configs/retarget/smplx_to_t800_emr.json):
 
-- **Unmodified upstream compatibility**: `src/flashmimic/data/retarget_t800_emr.py` works cleanly on both legacy `EMR 0.2.7–0.2.9` (which silently dropped `frames[].local_offset`) and strict `EMR 0.2.10+` (which raises `ValueError` on non-zero `frames[].local_offset`) by sanitizing and stashing validated 3-float `local_offset` tuples before delegating to upstream `LocomotionConfig.from_dict`, then injecting them back onto `FrameSpec` for the subclassed packed JAX QP solver (`_frame_tfs_with_offset`, decoupled arm-only Jacobian, glitch-free 3D arm orientation, 150-iter deep-crouch init + reversed-prefix recovery, arm-torso/arm-hip capsule margins, and `self_collision.max_rows` support).
+- **Unmodified upstream compatibility**: `src/flashmimic/data/retarget_t800_emr.py` works cleanly on both legacy `EMR 0.2.7–0.2.9` (which silently dropped `frames[].local_offset`) and strict `EMR 0.2.10+` (which raises `ValueError` on non-zero `frames[].local_offset`) by sanitizing and stashing validated 3-float `local_offset` tuples and allowlisting upstream `self_collision` keys before delegating to upstream `LocomotionConfig.from_dict`, then injecting them back onto `FrameSpec` for the subclassed packed JAX QP solver (`_frame_tfs_with_offset`, decoupled arm-only Jacobian, glitch-free 3D arm orientation, 150-iter deep-crouch init + reversed-prefix recovery, arm-torso/arm-hip capsule margins, and `self_collision.max_rows` support).
+- **Isolated parallel sharding + coverage-checked merge**: Running `--shard i/N` with `N > 1` writes each shard strictly into `<output>/shards/shard_<i>_of_<N>/` without overwriting the global manifest; after all `N` shards complete, `flashmimic-prepare-data merge-t800-shards` verifies disjoint `0..N-1` coverage and source/output SHA-256 digests before publishing `<output>/motion-store/manifest.json` in exact `(num_frames, id)` order (matching `configs/data/t800_blacklist.json` and `expected_active_clips: 129300`).
 - **Optional dependency**: `emr` and `jax` are imported strictly lazily when `retarget-t800` is invoked; base `flashmimic` installs stay lightweight.
 
 ```bash
-# Install unmodified upstream EMR (>=0.2.7) + CPU JAX in an optional retargeting environment, then:
+# 1. Build complete 129,778-clip paired SMPL source (keep the 5 G1-only jump clips)
+uv run flashmimic-prepare-data build \
+  --csv-root /path/to/bones_seed/g1/csv \
+  --smpl-root /path/to/bones_seed/smpl_filtered \
+  --for-t800 \
+  --output data/bones_paired_for_t800
+
+# 2. Single-shard retargeting (or run shards 0/N .. (N-1)/N in parallel + merge-t800-shards)
 uv run flashmimic-prepare-data retarget-t800 \
-  --manifest data/g1_bones_store/manifest.json \
+  --manifest data/bones_paired_for_t800/manifest.json \
   --config configs/retarget/smplx_to_t800_emr.json \
   --shard 0/1 \
   --mmap \
   --output data/t800_bones
 
-# Build T800 4,096-prototype core_index.json excluding the bundled 478-clip T800 source blacklist
+# Multi-shard finalization (when --shard i/N with N > 1 was used):
+uv run flashmimic-prepare-data merge-t800-shards \
+  --manifest data/bones_paired_for_t800/manifest.json \
+  --output data/t800_bones \
+  --mmap
+
+# 3. Build T800 4,096-prototype core_index.json excluding the bundled 478-clip T800 source blacklist
 uv run flashmimic-prepare-data core-index \
   --manifest data/t800_bones/motion-store/manifest.json \
   --mmap data/t800_bones/mmap \
@@ -257,4 +275,4 @@ To convert upstream GRAIL USD meshes (`curb`, `slope`, `stair_p3`, `stair_p4`) i
 
 Before opening any `memmap` or allocating tensors, `flashmimic-train` enforces fail-closed binding across `metadata.json` (`schema`, `version`, `source_manifest.sha256`, `clip_count`, `frame_count`, `clip_source_ids`, `RobotSpec` order), canonical paths (`arrays/<field>.npy`), any sidecar receipt (`trusted-receipt.json` / `verify_receipt.json`), and streaming SHA-256 digests of all 6 consumed `.npy` files.
 
-When training with `PrototypeCriticalSampling`, `flashmimic-prepare-data core-index` automatically embeds all three corpus-bound order proofs (`manifest_sha256`, integer `eligible` matching `source_clip_id`, and string `clip_ids`), so `--core-index <path> --source-core-sha256 <sha>` passes fail-closed on any G1 or T800 corpus without `--allow-uniform-fallback`.
+When training with `PrototypeCriticalSampling`, `flashmimic-prepare-data core-index` verifies source array/clip SHA-256 digests before computing descriptors, embeds all corpus-bound order proofs (`manifest_sha256`, integer `eligible`, string `clip_ids`, and optional `blacklist_sha256`), and enforces positional + clip-ID blacklist binding identically across clustering and training. `--core-index <path> --source-core-sha256 <sha>` plus matching `--clip-blacklist` passes fail-closed on any canonical G1 or T800 corpus without `--allow-uniform-fallback`.

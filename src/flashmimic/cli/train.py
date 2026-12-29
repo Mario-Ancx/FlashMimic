@@ -117,6 +117,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional path to clip blacklist JSON/JSONL (verified against flashmimic.clip_blacklist_sha256 when set)",
     )
     p.add_argument(
+        "--clip-blacklist-sha256",
+        type=str,
+        default=None,
+        help="Optional expected SHA-256 hex digest for a custom --clip-blacklist file",
+    )
+    p.add_argument(
         "--expected-active-clips",
         type=int,
         default=None,
@@ -347,6 +353,8 @@ def main(argv: list[str] | None = None) -> int:
             mmap_sidecar=effective_sidecar,
             core_index=args.core_index,
             source_core_sha256=args.source_core_sha256,
+            clip_blacklist=args.clip_blacklist,
+            clip_blacklist_sha256=args.clip_blacklist_sha256,
             seed=args.seed,
             max_iterations=args.max_iterations,
             num_envs=args.num_envs,
@@ -365,8 +373,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.batch_size is not None:
         cfg_dict["algo"]["batch_size"] = int(args.batch_size)
-    if args.clip_blacklist is not None:
-        cfg_dict["flashmimic"]["clip_blacklist_path"] = str(args.clip_blacklist.expanduser().resolve())
     if args.expected_active_clips is not None:
         if args.expected_active_clips < 0:
             print(
@@ -390,12 +396,13 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         try:
-            from flashmimic.tasks.analytical_terrain import AnalyticalTerrainTable
+            from flashmimic.tasks.analytical_terrain import TerrainPack
 
-            table = AnalyticalTerrainTable.load(terrain_pack_path)
+            pack = TerrainPack.load(terrain_pack_path, device="cpu")
             terrain_pack_summary = {
-                "num_scenes": int(table.num_clips),
-                "num_slots": int(table.num_slots),
+                "num_scenes": int(pack.table_pos.shape[0]),
+                "num_slots": int(pack.num_slots),
+                "floor_z": float(pack.floor_z),
             }
         except (ValueError, KeyError, OSError) as exc:
             print(

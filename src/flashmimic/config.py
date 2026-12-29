@@ -785,6 +785,8 @@ def load_config(
     mmap_sidecar: Path | str | None = None,
     core_index: Path | str | None = None,
     source_core_sha256: str | None = None,
+    clip_blacklist: Path | str | None = None,
+    clip_blacklist_sha256: str | None = None,
     seed: int | None = None,
     max_iterations: int | None = None,
     num_envs: int | None = None,
@@ -861,17 +863,26 @@ def load_config(
         cfg.setdefault("training", {})["log_dir"] = str(Path(output_dir).expanduser().resolve())
 
     if "flashmimic" in cfg:
+        if clip_blacklist_sha256 is not None and str(clip_blacklist_sha256).strip():
+            cfg["flashmimic"]["clip_blacklist_sha256"] = str(clip_blacklist_sha256).strip().lower()
+        if clip_blacklist is not None:
+            resolved_bl = resolve_config_path(clip_blacklist)
+            cfg["flashmimic"]["clip_blacklist_path"] = str(resolved_bl.expanduser().resolve())
+        elif isinstance(cfg["flashmimic"].get("clip_blacklist_path"), str) and cfg["flashmimic"]["clip_blacklist_path"].strip():
+            resolved_bl = resolve_config_path(cfg["flashmimic"]["clip_blacklist_path"])
+            cfg["flashmimic"]["clip_blacklist_path"] = str(resolved_bl.expanduser().resolve())
+
         sha_val = source_core_sha256 or os.environ.get("FLASHMIMIC_SOURCE_CORE_SHA256")
         if isinstance(sha_val, str) and sha_val.strip():
             prev_sha = cfg["flashmimic"].get("source_core_sha256")
             new_sha = sha_val.strip().lower()
             cfg["flashmimic"]["source_core_sha256"] = new_sha
-            # When overriding the built-in G1 129,430-clip corpus core SHA with a custom corpus
-            # core SHA (and no blacklist bound), relax the built-in 129,430 clip count pin.
+            # When overriding a preset's built-in corpus core SHA with a custom corpus core SHA
+            # (and NO blacklist is bound), relax the built-in canonical active clip count pin.
             if (
                 isinstance(prev_sha, str)
                 and prev_sha.strip().lower() != new_sha
-                and cfg["flashmimic"].get("expected_active_clips") == 129430
+                and cfg["flashmimic"].get("expected_active_clips") in (129430, 129300)
                 and cfg["flashmimic"].get("clip_blacklist_path") is None
             ):
                 cfg["flashmimic"]["expected_active_clips"] = None

@@ -1,6 +1,6 @@
 """One row per control frame. Exclusive clip ends. MuJoCo wxyz everywhere."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import hashlib
 import json
 import math
@@ -15,6 +15,56 @@ ORDER = list(G1.policy_to_joint)
 # 14 x (xyz wxyz v omega), q, dq (G1 29-DoF default)
 WIDTH = G1.ref_width
 
+EXPLICIT_MANIFEST_SOURCE_ID_KEYS: tuple[str, ...] = ("source_clip_id", "clip_id", "source_idx")
+
+
+def extract_manifest_source_ids(
+    clips: Sequence[Mapping[str, object]],
+    *,
+    path_label: str = "<manifest>",
+) -> list[int] | None:
+    """Extract explicit integer source clip IDs from manifest clip rows.
+
+    Accepts ``source_clip_id``, ``clip_id`` (integer), and ``source_idx`` identically across
+    store verification, core-index building, and training runtime. Rejects contradictory,
+    partial, duplicate, boolean, or negative values fail-closed.
+    """
+    if not clips:
+        return None
+    out: list[int] = []
+    missing_rows: list[int] = []
+    for row_idx, c in enumerate(clips):
+        if not isinstance(c, Mapping):
+            return None
+        present: dict[str, int] = {}
+        for key in EXPLICIT_MANIFEST_SOURCE_ID_KEYS:
+            if key in c and c[key] is not None:
+                raw_val = c[key]
+                if isinstance(raw_val, bool) or not isinstance(raw_val, int) or raw_val < 0:
+                    raise ValueError(
+                        f"Manifest clip[{row_idx}].{key} must be a non-negative integer, "
+                        f"got {raw_val!r}: {path_label}"
+                    )
+                present[key] = int(raw_val)
+        if not present:
+            missing_rows.append(row_idx)
+            continue
+        if len(set(present.values())) > 1:
+            raise ValueError(
+                f"Conflicting clip source IDs in manifest {path_label} row {row_idx}: {present}"
+            )
+        out.append(next(iter(present.values())))
+    if not out:
+        return None
+    if missing_rows:
+        raise ValueError(
+            f"Manifest {path_label} has partial explicit clip source IDs "
+            f"(missing on rows {missing_rows[:6]}...)"
+        )
+    if len(set(out)) != len(out):
+        raise ValueError(f"Manifest {path_label} contains duplicate explicit clip source IDs")
+    return out
+
 
 def pack(fields, spec: RobotSpec = G1):
     body = np.concatenate(
@@ -28,43 +78,250 @@ def pack(fields, spec: RobotSpec = G1):
     )
 
 
-def load_clip_blacklist(path, *, expected_sha256: str | None = None) -> set[int]:
-    """Load training-only excluded clip indices from a JSONL or JSON blacklist file."""
+def _strict_int(val: object, *, label: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, (int, np.integer)):
+        raise TypeError(f"{label} must be a strict int (not bool/float), got {val!r} ({type(val).__name__})")
+    return int(val)
+
+
+def resolve_clip_blacklist(
+    path: str | Path,
+    *,
+    expected_sha256: str | None = None,
+    manifest_clip_names: Sequence[str] | None = None,
+    manifest_source_ids: Sequence[int] | None = None,
+    num_clips: int | None = None,
+) -> tuple[set[int], str]:
+    """Single manifest-aware blacklist resolver shared by ``core-index`` and training.
+
+    Enforces:
+      1. Optional SHA-256 digest authentication on the exact file bytes.
+      2. Strict distinction between 0-based packed row positions (``excluded_clips``,
+         ``clip_indices``, ``clip_idx``, ``idx``, ``index``) and explicit source IDs
+         (``source_clip_ids``, ``source_clip_id``).
+      3. Fail-closed positional + name verification whenever a blacklist declares both
+         integer row positions AND string clip IDs against a manifest:
+         - On a full corpus (``len(manifest_clip_names) == total_clips``) or whenever any
+           declared blacklisted name appears in ``manifest_clip_names``, every ``(pos, name)``
+           entry MUST match ``manifest_clip_names[pos] == name`` (reordered stores fail closed).
+         - On an already-clean subset (e.g. actor train split where 0 declared names appear
+           and ``len != total_clips``), returns ``set()`` instead of falling back to stale
+           integer positions.
+    """
     p = Path(path)
     raw = p.read_bytes()
-    if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    if expected_sha256 is not None and actual_sha != expected_sha256.strip().lower():
         raise ValueError(f"clip blacklist sha256 mismatch: {p}")
     text = raw.decode("utf-8").strip()
     if not text:
-        return set()
-    def _strict_int(val, *, label: str) -> int:
-        if isinstance(val, bool) or not isinstance(val, (int, np.integer)):
-            raise TypeError(f"{label} must be a strict int (not bool/float), got {val!r} ({type(val).__name__})")
-        return int(val)
+        return set(), actual_sha
 
-    if p.suffix == ".jsonl":
-        out: set[int] = set()
+    n_clips = len(manifest_clip_names) if manifest_clip_names is not None else (
+        int(num_clips) if num_clips is not None else None
+    )
+    if manifest_clip_names is not None and num_clips is not None and len(manifest_clip_names) != int(num_clips):
+        raise ValueError(
+            f"manifest_clip_names length ({len(manifest_clip_names)}) != num_clips ({num_clips})"
+        )
+    name_to_pos = (
+        {str(name): idx for idx, name in enumerate(manifest_clip_names)}
+        if manifest_clip_names is not None
+        else None
+    )
+    src_to_pos: dict[int, int] | None = None
+    if manifest_source_ids is not None:
+        src_to_pos = {int(sid): idx for idx, sid in enumerate(manifest_source_ids)}
+        if len(src_to_pos) != len(manifest_source_ids):
+            raise ValueError("Duplicate source IDs in manifest_source_ids")
+
+    def _check_bounds(indices: set[int]) -> set[int]:
+        if n_clips is not None:
+            bad = [i for i in indices if i < 0 or i >= n_clips]
+            if bad:
+                raise ValueError(
+                    f"Blacklist indices out of range [0, {n_clips}) for {p}: {bad[:8]}"
+                )
+        return indices
+
+    if p.suffix.lower() == ".jsonl":
+        pos_only: set[int] = set()
+        src_only: set[int] = set()
+        name_only: list[str] = []
+        paired_entries: list[tuple[int, str]] = []
         for line in text.splitlines():
             line = line.strip()
             if not line:
                 continue
             row = json.loads(line)
             if isinstance(row, int) and not isinstance(row, bool):
-                out.add(int(row))
-            elif isinstance(row, dict) and "clip_idx" in row:
-                out.add(_strict_int(row["clip_idx"], label="blacklist clip_idx"))
-            elif isinstance(row, dict) and "idx" in row:
-                out.add(_strict_int(row["idx"], label="blacklist idx"))
-            elif isinstance(row, dict) and "index" in row:
-                out.add(_strict_int(row["index"], label="blacklist index"))
-            elif isinstance(row, dict) and "id" in row and isinstance(row["id"], int) and not isinstance(row["id"], bool):
-                out.add(int(row["id"]))
+                pos_only.add(int(row))
+                continue
+            if not isinstance(row, dict):
+                raise ValueError(f"Unsupported JSONL blacklist row in {p}: {row!r}")
+            # Explicit packed row position keys (never reinterpreted as source_clip_id)
+            row_pos: int | None = None
+            for pkey in ("clip_idx", "idx", "index"):
+                if pkey in row and row[pkey] is not None:
+                    row_pos = _strict_int(row[pkey], label=f"blacklist {pkey}")
+                    break
+            row_name: str | None = None
+            for nkey in ("id", "clip_id"):
+                val = row.get(nkey)
+                if isinstance(val, str) and val:
+                    row_name = val
+                    break
+            if row_pos is not None and row_name is not None:
+                paired_entries.append((row_pos, row_name))
+            elif row_pos is not None:
+                pos_only.add(row_pos)
+            elif "source_clip_id" in row and row["source_clip_id"] is not None:
+                src_only.add(_strict_int(row["source_clip_id"], label="blacklist source_clip_id"))
+            elif row_name is not None:
+                name_only.append(row_name)
+            elif "id" in row and isinstance(row["id"], int) and not isinstance(row["id"], bool):
+                pos_only.add(int(row["id"]))
             else:
-                raise ValueError(f"blacklist entry missing strict integer clip_idx/idx/index: {row!r}")
-        return out
+                raise ValueError(f"blacklist entry missing strict integer clip_idx/idx/index or clip name: {row!r}")
+
+        out: set[int] = set()
+        if pos_only:
+            out |= _check_bounds(pos_only)
+        if src_only:
+            if src_to_pos is None:
+                raise ValueError(f"Blacklist {p} declares source_clip_id entries without manifest_source_ids")
+            for sid in src_only:
+                if sid in src_to_pos:
+                    out.add(src_to_pos[sid])
+        if name_only:
+            if name_to_pos is None:
+                raise ValueError(f"Blacklist {p} declares name-only entries without manifest_clip_names")
+            for nm in name_only:
+                if nm in name_to_pos:
+                    out.add(name_to_pos[nm])
+        if paired_entries:
+            if manifest_clip_names is None or name_to_pos is None:
+                out |= _check_bounds({pos for pos, _ in paired_entries})
+            else:
+                any_name_present = any(nm in name_to_pos for _, nm in paired_entries)
+                if any_name_present:
+                    for pos, nm in paired_entries:
+                        if pos < 0 or pos >= len(manifest_clip_names):
+                            raise ValueError(
+                                f"Blacklist {p} positional binding out of bounds: row {pos} ({nm!r}) "
+                                f"for manifest with {len(manifest_clip_names)} clips"
+                            )
+                        actual_nm = str(manifest_clip_names[pos])
+                        if actual_nm != nm:
+                            raise ValueError(
+                                f"Blacklist {p} positional/name mismatch at row {pos}: "
+                                f"manifest has {actual_nm!r}, blacklist expects {nm!r} "
+                                "(manifest order does not match pinned blacklist)"
+                            )
+                        out.add(pos)
+                # Else: 0 declared names exist in this manifest (already-clean subset) -> 0 exclusions!
+        return out, actual_sha
+
     doc = json.loads(text)
-    items = doc.get("excluded_clips", doc.get("clip_indices", [])) if isinstance(doc, dict) else doc
-    return {_strict_int(x, label="blacklist entry") for x in items}
+    if isinstance(doc, list):
+        if not doc:
+            return set(), actual_sha
+        if all(isinstance(x, str) for x in doc):
+            if name_to_pos is None:
+                raise ValueError(f"Name-only blacklist {p} requires manifest_clip_names")
+            return {name_to_pos[x] for x in doc if x in name_to_pos}, actual_sha
+        return _check_bounds({_strict_int(x, label="blacklist entry") for x in doc}), actual_sha
+
+    if not isinstance(doc, dict):
+        raise ValueError(f"Unsupported blacklist JSON payload in {p}")
+
+    has_pos_list = "excluded_clips" in doc or "clip_indices" in doc
+    raw_pos_items = doc.get("excluded_clips", doc.get("clip_indices"))
+    raw_names = doc.get("clip_ids")
+    raw_src_ids = doc.get("source_clip_ids")
+    declared_total = doc.get("total_clips")
+
+    has_names = isinstance(raw_names, list) and len(raw_names) > 0
+    if has_names and any(not isinstance(x, str) or not x for x in raw_names):
+        raise ValueError(f"Blacklist {p} 'clip_ids' must contain non-empty strings")
+
+    if has_pos_list:
+        if not isinstance(raw_pos_items, list):
+            raise ValueError(f"Blacklist {p} 'excluded_clips'/'clip_indices' must be a list")
+        pos_list = [_strict_int(x, label="blacklist entry") for x in raw_pos_items]
+    else:
+        pos_list = []
+
+    if has_pos_list and has_names:
+        if len(pos_list) != len(raw_names):
+            raise ValueError(
+                f"Blacklist {p} length mismatch between excluded_clips ({len(pos_list)}) "
+                f"and clip_ids ({len(raw_names)})"
+            )
+        if manifest_clip_names is None or name_to_pos is None:
+            return _check_bounds(set(pos_list)), actual_sha
+
+        is_declared_full = (
+            type(declared_total) is int and len(manifest_clip_names) == int(declared_total)
+        )
+        any_name_present = any(nm in name_to_pos for nm in raw_names)
+        if not is_declared_full and not any_name_present:
+            # Already-clean subset (e.g. 110,042-row actor train split): 0 name matches -> NEVER fall
+            # back to stale full-corpus integer positions.
+            return set(), actual_sha
+
+        # Full corpus OR partial overlap with declared blacklisted names -> every (pos, name) MUST bind!
+        excluded_out: set[int] = set()
+        for pos, expected_name in zip(pos_list, raw_names, strict=True):
+            if pos < 0 or pos >= len(manifest_clip_names):
+                raise ValueError(
+                    f"Blacklist {p} positional binding out of bounds: row {pos} ({expected_name!r}) "
+                    f"for manifest with {len(manifest_clip_names)} clips"
+                )
+            actual_name = str(manifest_clip_names[pos])
+            if actual_name != expected_name:
+                raise ValueError(
+                    f"Blacklist {p} positional/name binding mismatch at row {pos}: "
+                    f"manifest has {actual_name!r}, blacklist expects {expected_name!r} "
+                    "(manifest is reordered or does not match the pinned blacklist corpus)"
+                )
+            excluded_out.add(pos)
+        return excluded_out, actual_sha
+
+    if has_names and not has_pos_list:
+        if name_to_pos is None:
+            raise ValueError(f"Name-only blacklist {p} requires manifest_clip_names")
+        return {name_to_pos[nm] for nm in raw_names if nm in name_to_pos}, actual_sha
+
+    if not has_pos_list and isinstance(raw_src_ids, list):
+        if src_to_pos is None:
+            raise ValueError(f"Source-ID blacklist {p} requires manifest_source_ids")
+        return {
+            src_to_pos[_strict_int(sid, label="blacklist source_clip_id")]
+            for sid in raw_src_ids
+            if _strict_int(sid, label="blacklist source_clip_id") in src_to_pos
+        }, actual_sha
+
+    return _check_bounds(set(pos_list)), actual_sha
+
+
+def load_clip_blacklist(
+    path,
+    *,
+    expected_sha256: str | None = None,
+    manifest_clip_names: Sequence[str] | None = None,
+    manifest_source_ids: Sequence[int] | None = None,
+    num_clips: int | None = None,
+) -> set[int]:
+    """Load training-only excluded clip indices from a JSONL or JSON blacklist file."""
+    excluded, _ = resolve_clip_blacklist(
+        path,
+        expected_sha256=expected_sha256,
+        manifest_clip_names=manifest_clip_names,
+        manifest_source_ids=manifest_source_ids,
+        num_clips=num_clips,
+    )
+    return excluded
 
 
 _STORE_KEYS = (
@@ -313,26 +570,21 @@ def _validate_store_manifest_binding(
         if not isinstance(meta["clip_offsets"], list) or meta["clip_offsets"] != expected_offsets:
             raise ValueError(f"Motion store clip_offsets disagrees with manifest: {meta_path}")
 
-    manifest_src_ids = [
-        int(c["source_clip_id"])
-        for c in clips
-        if isinstance(c, dict) and type(c.get("source_clip_id")) is int
-    ]
-    all_have_src_ids = len(manifest_src_ids) == len(clips)
+    manifest_src_ids = extract_manifest_source_ids(clips, path_label=str(manifest))
     if "clip_source_ids" in meta:
         meta_src_ids = meta["clip_source_ids"]
         if (
             not isinstance(meta_src_ids, list)
             or any(type(x) is not int for x in meta_src_ids)
-            or not all_have_src_ids
+            or manifest_src_ids is None
             or meta_src_ids != manifest_src_ids
         ):
             raise ValueError(
-                f"Motion store clip_source_ids ({meta_src_ids!r}) disagrees with manifest source_clip_id sequence"
+                f"Motion store clip_source_ids ({meta_src_ids!r}) disagrees with manifest source ID sequence"
             )
-    elif all_have_src_ids:
+    elif manifest_src_ids is not None:
         raise ValueError(
-            f"Motion store metadata missing clip_source_ids required to match manifest source_clip_id sequence: {meta_path}"
+            f"Motion store metadata missing clip_source_ids required to match manifest source ID sequence: {meta_path}"
         )
 
     nb, dof = len(spec.bodies), spec.dof

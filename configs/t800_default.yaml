@@ -75,6 +75,7 @@ flashmimic:
   source_schedule_mode: hard_tail
   clip_blacklist_path: null  # Bundled 478-clip T800 source blacklist (--clip-blacklist configs/data/t800_blacklist.json)
   clip_blacklist_sha256: 50fbe11ecb59deca0f4c2cf5722dadbd45fc64f5f96531c092c790998c52c87f
+  expected_active_clips: 129300  # 129,778 paired clips - 478 excluded; auto-relaxed on custom corpora / uniform fallback
   data_root: null  # Optional local T800 motion dataset root directory
   mjwarp_nconmax: 128
   mjwarp_njmax: 768

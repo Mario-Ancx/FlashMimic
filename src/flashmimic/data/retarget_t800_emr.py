@@ -57,6 +57,24 @@ T800_REQUIRED_LOCAL_OFFSET_LINKS: tuple[str, ...] = (
     "LINK_ELBOW_YAW_R",
 )
 
+# Exact standard upstream EMR SelfCollisionSpec fields (Beat-in-our-hearts/EMR).
+UPSTREAM_EMR_SELF_COLLISION_KEYS: frozenset[str] = frozenset(
+    {
+        "max_rows",
+        "gain",
+        "margin",
+        "selection",
+        "extra_pairs",
+        "zero_pose_clearance",
+        "penalty",
+        "pairs_per_link",
+        "multi_links",
+        "capsules",
+        "correction_steps",
+        "correction_tol",
+    }
+)
+
 _PATCH_ATTR = "_flashmimic_orig_from_dict"
 _RETARGETER_CLS: type | None = None
 
@@ -160,7 +178,9 @@ def sanitize_config_dict_for_upstream_emr(
             fd["local_offset"] = [0.0, 0.0, 0.0]
     sc = sanitized.get("self_collision")
     if isinstance(sc, dict):
-        sc.pop("pair_margin_overrides", None)
+        sanitized["self_collision"] = {
+            k: v for k, v in sc.items() if k in UPSTREAM_EMR_SELF_COLLISION_KEYS
+        }
     return sanitized, parsed_offsets, pair_overrides
 
 
@@ -302,23 +322,22 @@ def _rotvec_to_matrix(rv: np.ndarray) -> np.ndarray:
 
 
 def _matrix_to_rotvec(R: np.ndarray) -> np.ndarray:
-    """Pure-NumPy SO(3) logarithm ``(3, 3) -> (3,)``."""
+    """Pure-NumPy SO(3) logarithm ``(3, 3) -> (3,)`` with exact Shepperd handling at ``theta = pi``."""
     m = np.asarray(R, dtype=np.float64)
     tr = float(np.clip(0.5 * (m[0, 0] + m[1, 1] + m[2, 2] - 1.0), -1.0, 1.0))
     theta = math.acos(tr)
     if theta < 1e-8:
         return 0.5 * np.array([m[2, 1] - m[1, 2], m[0, 2] - m[2, 0], m[1, 0] - m[0, 1]])
-    if math.pi - theta < 1e-5:
-        diag = np.clip(0.5 * (np.diag(m) + 1.0), 0.0, 1.0)
-        axis = np.sqrt(diag)
-        if m[2, 1] - m[1, 2] < 0.0:
-            axis[0] = -axis[0]
-        if m[0, 2] - m[2, 0] < 0.0:
-            axis[1] = -axis[1]
-        if m[1, 0] - m[0, 1] < 0.0:
-            axis[2] = -axis[2]
-        norm = float(np.linalg.norm(axis))
-        return theta * (axis / max(norm, 1e-12))
+    if math.pi - theta < 1e-4:
+        # Use Shepperd largest-diagonal quaternion extraction so symmetric mixed-axis
+        # 180-degree rotations (where R - R^T == 0) preserve exact relative component signs.
+        q = _matrix_to_quat_wxyz(m)
+        v = q[1:]
+        v_norm = float(np.linalg.norm(v))
+        if v_norm < 1e-12:
+            return np.zeros(3, dtype=np.float64)
+        angle = 2.0 * math.atan2(v_norm, float(q[0]))
+        return angle * (v / v_norm)
     w = np.array([m[2, 1] - m[1, 2], m[0, 2] - m[2, 0], m[1, 0] - m[0, 1]])
     return (theta / (2.0 * math.sin(theta))) * w
 
@@ -1341,57 +1360,111 @@ def retarget_manifest_to_t800(
     m_path = Path(source_manifest).expanduser().resolve(strict=True)
     src_manifest = json.loads(m_path.read_text(encoding="utf-8"))
     validate_manifest(src_manifest)
+    src_manifest_sha = sha(m_path)
     smpl_clips = [c for c in src_manifest["clips"] if c.get("has_smpl") is True]
     if not smpl_clips:
         raise ValueError(f"No clips with has_smpl=true found in {m_path}")
+    # Preserve exact canonical T800 ordering: sorted by (num_frames, id).
+    smpl_clips.sort(key=lambda c: (int(c["num_frames"]), str(c["id"])))
+    total_paired = len(smpl_clips)
 
-    shard_idx, shard_total = (int(x) for x in shard.split("/"))
-    if not (0 <= shard_idx < shard_total):
+    parts = shard.split("/")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid shard {shard!r}; expected '<i>/<N>'")
+    shard_idx, shard_total = int(parts[0]), int(parts[1])
+    if shard_total < 1 or not (0 <= shard_idx < shard_total):
         raise ValueError(f"Invalid shard {shard!r}")
-    my_clips = smpl_clips[shard_idx::shard_total]
+    indexed_clips = [(g_idx, c) for g_idx, c in enumerate(smpl_clips) if g_idx % shard_total == shard_idx]
 
     cfg_p = Path(config_path).expanduser().resolve() if config_path is not None else default_t800_emr_config_path()
+    cfg_sha = sha(cfg_p)
     Retargeter = get_t800_retargeter_class()
     engine = Retargeter("engineai_t800", cfg_p, human_model="smplx", self_collision=True)
     emr_jnames = [str(x) for x in engine.model.joint_names]
-    if set(emr_jnames) != set(T800.joints):
+    if set(emr_jnames) != set(T800.joints) or len(emr_jnames) != T800.dof:
         raise ValueError(f"EMR T800 joint ABI mismatch: {emr_jnames}")
     q_perm = list(range(7)) + [7 + emr_jnames.index(n) for n in T800.joints]
 
     out_root = Path(output_dir).expanduser().resolve()
-    chunks_dir = out_root / f"chunks_s{shard_idx:03d}"
+    is_sharded = shard_total > 1
+    shard_root = (
+        out_root / "shards" / f"shard_{shard_idx:03d}_of_{shard_total:03d}"
+        if is_sharded
+        else out_root
+    )
+    chunks_dir = shard_root / f"chunks_s{shard_idx:03d}"
     chunks_dir.mkdir(parents=True, exist_ok=True)
     mj_model = load_kinematics_model(T800, xml_path=xml_path) if build_store else None
 
-    store_dir = out_root / "motion-store"
+    store_dir = shard_root / "motion-store"
     if build_store:
         (store_dir / "clips").mkdir(parents=True, exist_ok=True)
 
     manifest_clips: list[dict[str, Any]] = []
     recovered: list[str] = []
+    max_head_residual_rad = 0.0
     t0 = time.perf_counter()
-    clip_counter = 0
 
-    for ci in range(0, len(my_clips), max(1, int(chunk_size))):
-        batch = my_clips[ci : ci + max(1, int(chunk_size))]
-        frames_list = [
-            engine.frames(load_smpl_npz_to_human_motion(m_path.parent / c["path"], sanitize=sanitize))
-            for c in batch
-        ]
+    for ci in range(0, len(indexed_clips), max(1, int(chunk_size))):
+        batch = indexed_clips[ci : ci + max(1, int(chunk_size))]
+        # Verify source archive SHA-256 digests fail-closed before retargeting.
+        frames_list = []
+        for _, c in batch:
+            src_clip_path = m_path.parent / c["path"]
+            if not src_clip_path.is_file():
+                raise FileNotFoundError(f"Source SMPL clip missing: {src_clip_path}")
+            expected_src_sha = c.get("sha256")
+            if isinstance(expected_src_sha, str) and expected_src_sha:
+                actual_src_sha = sha(src_clip_path)
+                if actual_src_sha != expected_src_sha.strip().lower():
+                    raise ValueError(
+                        f"Source clip SHA-256 mismatch for {c['id']} ({src_clip_path}): "
+                        f"expected {expected_src_sha}, got {actual_src_sha}"
+                    )
+            hm = load_smpl_npz_to_human_motion(src_clip_path, sanitize=sanitize)
+            if int(hm.num_frames) != int(c["num_frames"]):
+                raise ValueError(
+                    f"Source clip frame count mismatch for {c['id']}: "
+                    f"loaded {hm.num_frames}, manifest declares {c['num_frames']}"
+                )
+            frames_list.append(engine.frames(hm))
+
         qs, _ = engine.retarget_frames(frames_list, 50, devices=1, bucket=512)
         q_concat_list: list[np.ndarray] = []
         offsets = [0]
-        for c, fr, q in zip(batch, frames_list, qs, strict=True):
+        for (g_idx, c), fr, q in zip(batch, frames_list, qs, strict=True):
             q_arr = np.asarray(q, dtype=np.float64)
+            expected_shape = (int(c["num_frames"]), 7 + T800.dof)
+            if q_arr.shape != expected_shape:
+                raise ValueError(
+                    f"EMR solver output shape mismatch for {c['id']}: got {q_arr.shape}, expected {expected_shape}"
+                )
             chk = engine.sanity(q_arr)
-            if chk["nonfinite"] or chk["limit_violation_config"] > 1e-5:
+            q_ordered = q_arr[:, q_perm]
+            head_res = float(np.abs(q_ordered[:, -2:]).max())
+            if chk["nonfinite"] or chk["limit_violation_config"] > 1e-5 or head_res > 1e-5:
                 q_rec = engine.recover_clip(fr, 50)
                 if q_rec is None:
-                    raise RuntimeError(f"Unrecoverable T800 retargeting clip {c['id']}: {chk}")
+                    raise RuntimeError(
+                        f"Unrecoverable T800 retargeting clip {c['id']}: {chk}, head_residual_rad={head_res:.3e}"
+                    )
                 q_arr = np.asarray(q_rec, dtype=np.float64)
+                if q_arr.shape != expected_shape:
+                    raise ValueError(
+                        f"Recovered solver output shape mismatch for {c['id']}: got {q_arr.shape}, expected {expected_shape}"
+                    )
+                chk = engine.sanity(q_arr)
+                q_ordered = q_arr[:, q_perm]
+                head_res = float(np.abs(q_ordered[:, -2:]).max())
+                if chk["nonfinite"] or chk["limit_violation_config"] > 1e-5 or head_res > 1e-5:
+                    raise RuntimeError(
+                        f"Recovered T800 clip {c['id']} still exceeds tolerance: {chk}, head_residual_rad={head_res:.3e}"
+                    )
                 recovered.append(str(c["id"]))
-            q_ordered = q_arr[:, q_perm]
-            q_ordered[:, -2:] = 0.0  # Zero head pitch/yaw matching T800 contract.
+
+            max_head_residual_rad = max(max_head_residual_rad, head_res)
+            q_ordered = q_ordered.copy()
+            q_ordered[:, -2:] = 0.0  # Zero head pitch/yaw after verifying head_residual <= 1e-5 rad.
             q_concat_list.append(q_ordered.astype(np.float32))
             offsets.append(offsets[-1] + len(q_ordered))
 
@@ -1406,8 +1479,9 @@ def retarget_manifest_to_t800(
                     fps=50.0,
                     model=mj_model,
                     smpl_fields=smpl_fields,
+                    velocity_mode="gradient",
                 )
-                rel = f"clips/{clip_counter:06d}.npz"
+                rel = f"clips/{g_idx:06d}.npz"
                 clip_path = store_dir / rel
                 tmp = clip_path.with_suffix(f".tmp-{os.getpid()}")
                 with tmp.open("wb") as stream:
@@ -1416,7 +1490,7 @@ def retarget_manifest_to_t800(
                 manifest_clips.append(
                     {
                         "id": str(c["id"]),
-                        "source_clip_id": int(clip_counter),
+                        "source_clip_id": int(g_idx),
                         "path": rel,
                         "num_frames": int(len(q_ordered)),
                         "fps": 50,
@@ -1424,7 +1498,6 @@ def retarget_manifest_to_t800(
                         "has_smpl": True,
                     }
                 )
-                clip_counter += 1
 
         chunk_path = chunks_dir / f"chunk_{ci // max(1, int(chunk_size)):04d}.npz"
         tmp_c = chunk_path.with_suffix(f".tmp-{os.getpid()}.npz")
@@ -1433,7 +1506,8 @@ def retarget_manifest_to_t800(
                 fh,
                 q_concat=np.concatenate(q_concat_list, axis=0),
                 offsets=np.asarray(offsets, dtype=np.int64),
-                ids=np.asarray([str(c["id"]) for c in batch]),
+                global_indices=np.asarray([g_idx for g_idx, _ in batch], dtype=np.int64),
+                ids=np.asarray([str(c["id"]) for _, c in batch]),
                 joint_names=np.asarray(T800.joints),
                 fps=np.int32(50),
             )
@@ -1444,9 +1518,16 @@ def retarget_manifest_to_t800(
     result: dict[str, Any] = {
         "schema": "flashmimic.t800_retarget.v1",
         "config": str(cfg_p),
-        "shard": shard,
-        "clips": len(my_clips),
+        "config_sha256": cfg_sha,
+        "source_manifest_sha256": src_manifest_sha,
+        "shard": f"{shard_idx}/{shard_total}",
+        "shard_idx": shard_idx,
+        "shard_total": shard_total,
+        "total_paired_clips": total_paired,
+        "clips": len(indexed_clips),
+        "global_indices": [g_idx for g_idx, _ in indexed_clips],
         "recovered_clips": recovered,
+        "max_head_residual_rad": max_head_residual_rad,
         "wall_seconds": round(time.perf_counter() - t0, 2),
     }
 
@@ -1465,9 +1546,11 @@ def retarget_manifest_to_t800(
             "clips": manifest_clips,
             "metadata": {
                 "materializer": "flashmimic.data.retarget_t800_emr",
-                "config_sha256": sha(cfg_p),
-                "source_manifest_sha256": sha(m_path),
-                "shard": shard,
+                "config_sha256": cfg_sha,
+                "source_manifest_sha256": src_manifest_sha,
+                "shard": f"{shard_idx}/{shard_total}",
+                "ordering": "(num_frames, id)",
+                "total_paired_clips": total_paired,
             },
         }
         validate_manifest(manifest_doc)
@@ -1475,12 +1558,247 @@ def retarget_manifest_to_t800(
         write_json(out_manifest, manifest_doc)
         result["manifest"] = str(out_manifest)
         result["manifest_sha256"] = sha(out_manifest)
-        if build_mmap:
+        if build_mmap and not is_sharded:
             from argparse import Namespace
 
             mmap_dir = out_root / "mmap"
             _build_mmap_cmd(Namespace(manifest=str(out_manifest), output=str(mmap_dir), robot="t800"))
             result["mmap_dir"] = str(mmap_dir)
+        elif build_mmap and is_sharded:
+            result["note"] = (
+                "Sharded run isolated under shards/; run `flashmimic-prepare-data merge-t800-shards "
+                "--output <dir> --manifest <source_manifest> --mmap` after all shards complete."
+            )
 
+    if is_sharded:
+        write_json(shard_root / "shard_status.json", result)
     write_json(out_root / f"retarget_status_s{shard_idx:03d}.json", result)
     return result
+
+
+def merge_t800_shards(
+    output_dir: str | Path,
+    *,
+    source_manifest: str | Path,
+    build_mmap: bool = False,
+    xml_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Verify complete disjoint shard coverage and publish the unified canonical T800 store.
+
+    Checks that all shards ``0..N-1`` under ``<output_dir>/shards/`` exist, agree on
+    ``source_manifest_sha256`` and ``config_sha256``, and cover ``0..total_paired-1`` in
+    exact ``(num_frames, id)`` order with verified per-clip SHA-256 digests before publishing
+    ``<output_dir>/motion-store/manifest.json`` (and optional ``<output_dir>/mmap``).
+    """
+    import shutil
+
+    m_path = Path(source_manifest).expanduser().resolve(strict=True)
+    src_manifest = json.loads(m_path.read_text(encoding="utf-8"))
+    validate_manifest(src_manifest)
+    src_manifest_sha = sha(m_path)
+
+    expected_smpl = [c for c in src_manifest["clips"] if c.get("has_smpl") is True]
+    if not expected_smpl:
+        raise ValueError(f"No clips with has_smpl=true found in {m_path}")
+    expected_smpl.sort(key=lambda c: (int(c["num_frames"]), str(c["id"])))
+    total_expected = len(expected_smpl)
+
+    out_root = Path(output_dir).expanduser().resolve(strict=True)
+    shards_dir = out_root / "shards"
+    if not shards_dir.is_dir():
+        raise FileNotFoundError(f"Shards directory not found: {shards_dir}")
+
+    status_files = sorted(shards_dir.glob("shard_*_of_*/shard_status.json"))
+    if not status_files:
+        raise FileNotFoundError(f"No shard_status.json files found under {shards_dir}")
+
+    statuses = [json.loads(p.read_text(encoding="utf-8")) for p in status_files]
+    shard_totals = {int(s["shard_total"]) for s in statuses}
+    if len(shard_totals) != 1:
+        raise ValueError(f"Conflicting shard_total across shards: {sorted(shard_totals)}")
+    shard_total = next(iter(shard_totals))
+    seen_shard_ids = {int(s["shard_idx"]) for s in statuses}
+    expected_shard_ids = set(range(shard_total))
+    if seen_shard_ids != expected_shard_ids:
+        missing_s = sorted(expected_shard_ids - seen_shard_ids)
+        raise ValueError(f"Incomplete T800 shards under {shards_dir}: missing shards {missing_s}")
+
+    cfg_shas = {str(s["config_sha256"]) for s in statuses}
+    if len(cfg_shas) != 1:
+        raise ValueError(f"Conflicting EMR config_sha256 across shards: {sorted(cfg_shas)}")
+    cfg_sha = next(iter(cfg_shas))
+
+    for s in statuses:
+        if str(s.get("source_manifest_sha256")) != src_manifest_sha:
+            raise ValueError(
+                f"Shard {s.get('shard')} source_manifest_sha256 ({s.get('source_manifest_sha256')}) "
+                f"!= {src_manifest_sha}"
+            )
+        if int(s.get("total_paired_clips", -1)) != total_expected:
+            raise ValueError(
+                f"Shard {s.get('shard')} total_paired_clips ({s.get('total_paired_clips')}) "
+                f"!= {total_expected}"
+            )
+
+    # Collect per-clip records from shard manifests (or materialize from chunks if --no-store was used).
+    merged_by_gidx: dict[int, tuple[Path, dict[str, Any]]] = {}
+    chunk_by_gidx: dict[int, tuple[np.ndarray, str]] = {}
+    for sf, s in zip(status_files, statuses, strict=True):
+        s_dir = sf.parent
+        s_manifest_path = s_dir / "motion-store" / "manifest.json"
+        if s_manifest_path.is_file():
+            s_doc = json.loads(s_manifest_path.read_text(encoding="utf-8"))
+            validate_manifest(s_doc, robot="t800")
+            for clip in s_doc["clips"]:
+                g_idx = int(clip["source_clip_id"])
+                if g_idx in merged_by_gidx:
+                    raise ValueError(f"Duplicate global clip index {g_idx} across T800 shards")
+                clip_file = s_manifest_path.parent / str(clip["path"])
+                if not clip_file.is_file():
+                    raise FileNotFoundError(f"Shard clip missing: {clip_file}")
+                if sha(clip_file) != str(clip["sha256"]):
+                    raise ValueError(f"Shard clip SHA-256 mismatch: {clip_file}")
+                merged_by_gidx[g_idx] = (clip_file, clip)
+        else:
+            for cf in sorted(s_dir.glob("chunks_s*/chunk_*.npz")):
+                with np.load(cf, allow_pickle=False) as z:
+                    q_concat = np.asarray(z["q_concat"], dtype=np.float64)
+                    offsets = z["offsets"]
+                    g_indices = z["global_indices"]
+                    ids = z["ids"]
+                    for k_i, g_val in enumerate(g_indices):
+                        g_idx = int(g_val)
+                        if g_idx in chunk_by_gidx:
+                            raise ValueError(f"Duplicate global clip index {g_idx} in shard chunks")
+                        chunk_by_gidx[g_idx] = (
+                            q_concat[int(offsets[k_i]) : int(offsets[k_i + 1])],
+                            str(ids[k_i]),
+                        )
+
+    covered = set(merged_by_gidx) | set(chunk_by_gidx)
+    expected_set = set(range(total_expected))
+    if covered != expected_set:
+        missing = sorted(expected_set - covered)
+        extra = sorted(covered - expected_set)
+        raise ValueError(
+            f"T800 shard coverage mismatch: missing={len(missing)} ({missing[:5]}), "
+            f"extra={len(extra)} ({extra[:5]})"
+        )
+
+    final_store = out_root / "motion-store"
+    (final_store / "clips").mkdir(parents=True, exist_ok=True)
+    mj_model = load_kinematics_model(T800, xml_path=xml_path) if chunk_by_gidx else None
+
+    final_clips: list[dict[str, Any]] = []
+    for g_idx, src_clip in enumerate(expected_smpl):
+        exp_id = str(src_clip["id"])
+        exp_frames = int(src_clip["num_frames"])
+        rel = f"clips/{g_idx:06d}.npz"
+        dst_clip = final_store / rel
+
+        if g_idx in merged_by_gidx:
+            src_shard_file, shard_entry = merged_by_gidx[g_idx]
+            if str(shard_entry["id"]) != exp_id or int(shard_entry["num_frames"]) != exp_frames:
+                raise ValueError(
+                    f"Merged clip mismatch at global index {g_idx}: shard has "
+                    f"({shard_entry['id']!r}, {shard_entry['num_frames']}), expected ({exp_id!r}, {exp_frames})"
+                )
+            if dst_clip.exists():
+                dst_clip.unlink()
+            try:
+                os.link(src_shard_file, dst_clip)
+            except OSError:
+                shutil.copyfile(src_shard_file, dst_clip)
+            final_clips.append(
+                {
+                    "id": exp_id,
+                    "source_clip_id": int(g_idx),
+                    "path": rel,
+                    "num_frames": exp_frames,
+                    "fps": 50,
+                    "sha256": str(shard_entry["sha256"]),
+                    "has_smpl": True,
+                }
+            )
+        else:
+            q_ord, cid = chunk_by_gidx[g_idx]
+            if cid != exp_id or len(q_ord) != exp_frames:
+                raise ValueError(
+                    f"Merged chunk mismatch at global index {g_idx}: chunk has "
+                    f"({cid!r}, {len(q_ord)}), expected ({exp_id!r}, {exp_frames})"
+                )
+            src_clip_path = m_path.parent / src_clip["path"]
+            if sha(src_clip_path) != str(src_clip["sha256"]):
+                raise ValueError(f"Source SMPL clip SHA-256 mismatch: {src_clip_path}")
+            with np.load(src_clip_path, allow_pickle=False) as raw_src:
+                smpl_fields = {k: np.asarray(raw_src[k], dtype=np.float32) for k in SMPL_PLACEHOLDER_SHAPES}
+            fields = compute_fk_motion_fields(
+                T800,
+                q_ord[:, 0:3],
+                q_ord[:, 3:7],
+                q_ord[:, 7:],
+                fps=50.0,
+                model=mj_model,
+                smpl_fields=smpl_fields,
+                velocity_mode="gradient",
+            )
+            tmp = dst_clip.with_suffix(f".tmp-{os.getpid()}")
+            with tmp.open("wb") as stream:
+                np.savez(stream, fps=np.asarray(50, dtype=np.int32), **fields)
+            tmp.replace(dst_clip)
+            final_clips.append(
+                {
+                    "id": exp_id,
+                    "source_clip_id": int(g_idx),
+                    "path": rel,
+                    "num_frames": exp_frames,
+                    "fps": 50,
+                    "sha256": sha(dst_clip),
+                    "has_smpl": True,
+                }
+            )
+
+    fields_spec = robot_field_shapes_for_spec(T800) | SMPL_PLACEHOLDER_SHAPES
+    manifest_doc = {
+        "schema": "unilab.sonic.motion",
+        "version": 1,
+        "fps": 50,
+        "joint_order": list(T800.joints),
+        "body_order": list(T800.bodies),
+        "fields": [
+            {"name": k, "dtype": "float32", "shape": ["num_frames", *tail]}
+            for k, tail in fields_spec.items()
+        ],
+        "clips": final_clips,
+        "metadata": {
+            "materializer": "flashmimic.data.retarget_t800_emr:merge_t800_shards",
+            "config_sha256": cfg_sha,
+            "source_manifest_sha256": src_manifest_sha,
+            "merged_shards": shard_total,
+            "ordering": "(num_frames, id)",
+            "total_paired_clips": total_expected,
+        },
+    }
+    validate_manifest(manifest_doc, robot="t800")
+    out_manifest = final_store / "manifest.json"
+    write_json(out_manifest, manifest_doc)
+
+    summary: dict[str, Any] = {
+        "schema": "flashmimic.t800_merge.v1",
+        "merged_shards": shard_total,
+        "clips": len(final_clips),
+        "frames": sum(int(c["num_frames"]) for c in final_clips),
+        "manifest": str(out_manifest),
+        "manifest_sha256": sha(out_manifest),
+        "source_manifest_sha256": src_manifest_sha,
+        "config_sha256": cfg_sha,
+        "ordering": "(num_frames, id)",
+    }
+    if build_mmap:
+        from argparse import Namespace
+
+        mmap_dir = out_root / "mmap"
+        _build_mmap_cmd(Namespace(manifest=str(out_manifest), output=str(mmap_dir), robot="t800"))
+        summary["mmap_dir"] = str(mmap_dir)
+    write_json(out_root / "merge_receipt.json", summary)
+    return summary

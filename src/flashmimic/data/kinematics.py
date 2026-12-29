@@ -1,14 +1,24 @@
-"""Mesh-free MuJoCo forward kinematics, resampling, and velocity extraction for G1 & T800.
+"""Mesh-free MuJoCo forward kinematics, official time-grid resampling, and velocities.
 
 Builds kinematics-only MuJoCo models directly from the bundled robot MJCFs (stripping
 visual mesh/texture references so external ``.STL``/``.obj`` downloads are never required
 for motion-store construction) and computes all 14 canonical 50 Hz ``unilab.sonic.motion``
 fields for any registered ``RobotSpec`` (Unitree G1 29-DoF or EngineAI T800 25-DoF).
+
+Supports both:
+  - ``velocity_mode="official"``: exact upstream ``Humanoid_Batch.fk_batch`` convention
+    (``np.gradient`` linear velocity + forward-difference angular velocity smoothed with
+    1D Gaussian ``sigma=2, mode="nearest"``, and forward-difference ``dof_vels`` with the
+    penultimate step repeated on the final frame), paired with the exact ``arange(0,
+    (N-1)/fps_src, 1/fps_dst)`` time grid (residues ``{0, 2, 4} mod 5`` for 30 -> 50 Hz).
+  - ``velocity_mode="gradient"``: unsmoothed centered finite-difference linear/joint
+    velocities and centered SO(3) log angular velocities (matching the T800 store builder).
 """
 
 from __future__ import annotations
 
 import csv
+from fractions import Fraction
 import math
 from pathlib import Path
 from typing import Any
@@ -72,7 +82,11 @@ def load_kinematics_model(
     forward kinematics succeeds without external STL/OBJ downloads while keeping all
     bodies, inertials, joints, and kinematic transforms bit-exact.
     """
-    src = Path(xml_path).expanduser().resolve(strict=True) if xml_path is not None else bundled_robot_xml_path(spec)
+    src = (
+        Path(xml_path).expanduser().resolve(strict=True)
+        if xml_path is not None
+        else bundled_robot_xml_path(spec)
+    )
     root = ET.parse(src).getroot()
 
     # Strip external asset references (meshes, textures, materials, includes, hfields).
@@ -145,6 +159,26 @@ def quat_xyzw_to_wxyz(quat_xyzw: np.ndarray) -> np.ndarray:
     return q[..., [3, 0, 1, 2]]
 
 
+def euler_xyz_deg_to_quat_wxyz(euler_deg: np.ndarray) -> np.ndarray:
+    """Convert extrinsic ``xyz`` Euler angles in degrees ``(T, 3)`` to unit ``wxyz`` quaternions.
+
+    Matches ``scipy.spatial.transform.Rotation.from_euler("xyz", euler_deg, degrees=True)``
+    (extrinsic ``R_z(rz) @ R_y(ry) @ R_x(rx)`` -> ``q_z * q_y * q_x``) in pure NumPy.
+    """
+    e = np.asarray(euler_deg, dtype=np.float64)
+    if e.ndim != 2 or e.shape[1] != 3:
+        raise ValueError(f"euler_deg must have shape (T, 3), got {e.shape}")
+    half = np.deg2rad(e) * 0.5
+    cx, sx = np.cos(half[:, 0]), np.sin(half[:, 0])
+    cy, sy = np.cos(half[:, 1]), np.sin(half[:, 1])
+    cz, sz = np.cos(half[:, 2]), np.sin(half[:, 2])
+    zeros = np.zeros_like(cx)
+    qx = np.stack([cx, sx, zeros, zeros], axis=-1)
+    qy = np.stack([cy, zeros, sy, zeros], axis=-1)
+    qz = np.stack([cz, zeros, zeros, sz], axis=-1)
+    return normalize_quat_wxyz(_quat_mul_wxyz(_quat_mul_wxyz(qz, qy), qx))
+
+
 def ensure_quat_continuity(quat_wxyz: np.ndarray) -> np.ndarray:
     """Flip consecutive quaternion signs along axis 0 so ``dot(q[t-1], q[t]) >= 0``."""
     q = normalize_quat_wxyz(quat_wxyz).copy()
@@ -192,27 +226,95 @@ def slerp_quats_wxyz(q0: np.ndarray, q1: np.ndarray, alpha: np.ndarray) -> np.nd
     return normalize_quat_wxyz(s0 * a + s1 * b)
 
 
-def angular_velocity_wxyz(quat_wxyz: np.ndarray, fps: float = 50.0) -> np.ndarray:
-    """Compute world-frame angular velocity ``(T, ..., 3)`` from unit wxyz quaternions.
+def gaussian_filter1d_nearest(
+    arr: np.ndarray,
+    *,
+    sigma: float = 2.0,
+    truncate: float = 4.0,
+) -> np.ndarray:
+    """Pure-NumPy 1D Gaussian filter along axis 0 with ``mode="nearest"``.
 
-    Uses exact SO(3) log map on adjacent steps ``dq_t = q_{t+1} * conj(q_t)`` with central
-    averaging on interior frames and one-sided values at endpoints (matching ``store_v2.py``).
+    Matches ``scipy.ndimage.gaussian_filter1d(arr, sigma, axis=0, mode="nearest")``
+    without requiring SciPy.
     """
-    q = ensure_quat_continuity(quat_wxyz)
-    n = q.shape[0]
-    if n < 2:
-        raise ValueError("At least 2 frames are required to compute angular velocity")
-    dq = _quat_mul_wxyz(q[1:], _quat_conj_wxyz(q[:-1]))
+    a = np.asarray(arr, dtype=np.float64)
+    if a.shape[0] == 0 or sigma <= 0.0:
+        return a.copy()
+    radius = int(truncate * float(sigma) + 0.5)
+    if radius <= 0:
+        return a.copy()
+    x = np.arange(-radius, radius + 1, dtype=np.float64)
+    kernel = np.exp(-0.5 * (x / float(sigma)) ** 2)
+    kernel /= float(kernel.sum())
+    pad_spec = [(radius, radius)] + [(0, 0)] * (a.ndim - 1)
+    padded = np.pad(a, pad_spec, mode="edge")
+    n = a.shape[0]
+    out = np.zeros_like(a, dtype=np.float64)
+    for offset, weight in enumerate(kernel):
+        out += float(weight) * padded[offset : offset + n]
+    return out
+
+
+def _step_rotvec_wxyz(q_prev: np.ndarray, q_next: np.ndarray) -> np.ndarray:
+    dq = _quat_mul_wxyz(q_next, _quat_conj_wxyz(q_prev))
     dq = np.where(dq[..., :1] < 0.0, -dq, dq)
     v = dq[..., 1:]
     v_norm = np.linalg.norm(v, axis=-1, keepdims=True)
     angle = 2.0 * np.arctan2(v_norm, np.clip(dq[..., :1], -1.0, 1.0))
     safe_norm = np.where(v_norm > 1e-10, v_norm, 1.0)
-    rotvec = np.where(v_norm > 1e-10, angle * (v / safe_norm), 2.0 * v)
-    step_vel = float(fps) * rotvec  # (T-1, ..., 3)
+    return np.where(v_norm > 1e-10, angle * (v / safe_norm), 2.0 * v)
+
+
+def angular_velocity_wxyz(quat_wxyz: np.ndarray, fps: float = 50.0) -> np.ndarray:
+    """Compute world-frame angular velocity ``(T, ..., 3)`` from unit wxyz quaternions.
+
+    Uses exact SO(3) log map on adjacent steps ``dq_t = q_{t+1} * conj(q_t)`` with central
+    averaging on interior frames and one-sided values at endpoints (matching T800 store builder).
+    """
+    q = ensure_quat_continuity(quat_wxyz)
+    n = q.shape[0]
+    if n < 2:
+        raise ValueError("At least 2 frames are required to compute angular velocity")
+    step_vel = float(fps) * _step_rotvec_wxyz(q[:-1], q[1:])  # (T-1, ..., 3)
     if n == 2:
         return np.concatenate([step_vel, step_vel], axis=0)
     return np.concatenate([step_vel[:1], 0.5 * (step_vel[1:] + step_vel[:-1]), step_vel[-1:]], axis=0)
+
+
+def official_angular_velocity_wxyz(
+    quat_wxyz: np.ndarray,
+    fps: float = 50.0,
+    *,
+    gaussian_sigma: float = 2.0,
+) -> np.ndarray:
+    """Compute world-frame angular velocity matching ``Humanoid_Batch._compute_angular_velocity``.
+
+    Uses forward step ``dq_t = q_{t+1} * conj(q_t)`` with identity on the final slot,
+    followed by 1D Gaussian smoothing (``sigma=2, mode="nearest"``) along axis 0.
+    """
+    q = ensure_quat_continuity(quat_wxyz)
+    n = q.shape[0]
+    if n < 2:
+        raise ValueError("At least 2 frames are required to compute angular velocity")
+    ang = np.zeros((*q.shape[:-1], 3), dtype=np.float64)
+    ang[:-1] = float(fps) * _step_rotvec_wxyz(q[:-1], q[1:])
+    if gaussian_sigma > 0.0:
+        ang = gaussian_filter1d_nearest(ang, sigma=gaussian_sigma)
+    return ang
+
+
+def official_resampled_frame_count(n_src: int, src_fps: float, dst_fps: float = 50.0) -> int:
+    """Return exact output frame count matching ``torch.arange(0, (n_src-1)/src_fps, 1/dst_fps)``.
+
+    For 30 -> 50 Hz, produces residues ``{0, 2, 4} mod 5`` matching all 129,785 BONES-SEED
+    clips (e.g. ``2296 -> 3825``) and all 40 LAFAN1 clips (``264,705 -> 441,120``).
+    """
+    if isinstance(n_src, bool) or not isinstance(n_src, int) or n_src < 2:
+        raise ValueError(f"n_src must be an integer >= 2, got {n_src!r}")
+    if abs(float(src_fps) - float(dst_fps)) < 1e-6:
+        return int(n_src)
+    ratio = Fraction(float(dst_fps)).limit_denominator(10000) / Fraction(float(src_fps)).limit_denominator(10000)
+    return int(math.ceil(Fraction(n_src - 1) * ratio))
 
 
 def resample_joint_trajectory(
@@ -223,12 +325,14 @@ def resample_joint_trajectory(
     src_fps: float,
     dst_fps: float = 50.0,
     stride: int = 1,
+    grid: str = "official",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Resample ``(root_pos, root_quat_wxyz, joint_pos)`` onto exact ``dst_fps`` grid.
 
     Applies optional integer ``stride`` first (e.g. ``stride=4`` on 120 Hz BONES-SEED CSVs
-    -> 30 Hz intermediate), then duration-preserving linear + SLERP resampling to ``dst_fps``
-    with ``N_dst = floor((N_src - 1) * dst_fps / eff_src_fps) + 1`` (zero extrapolation).
+    -> 30 Hz intermediate). Under ``grid="official"`` (default), uses the exact upstream
+    ``arange(0, (N_src - 1) / eff_src_fps, 1 / dst_fps)`` time grid matching
+    ``Humanoid_Batch.interploate_pose`` (exact ``{0, 2, 4} mod 5`` lengths on 30 -> 50 Hz).
     """
     if stride < 1 or isinstance(stride, bool):
         raise ValueError(f"stride must be an integer >= 1, got {stride!r}")
@@ -236,6 +340,8 @@ def resample_joint_trajectory(
         raise ValueError(f"src_fps must be positive finite, got {src_fps!r}")
     if not math.isfinite(dst_fps) or dst_fps <= 0.0:
         raise ValueError(f"dst_fps must be positive finite, got {dst_fps!r}")
+    if grid not in ("official", "inclusive"):
+        raise ValueError(f"grid must be 'official' or 'inclusive', got {grid!r}")
 
     rp = np.asarray(root_pos, dtype=np.float64)[::stride]
     rq = ensure_quat_continuity(np.asarray(root_quat_wxyz, dtype=np.float64)[::stride])
@@ -257,7 +363,10 @@ def resample_joint_trajectory(
         return rp, rq, jp
 
     n_src = rp.shape[0]
-    n_dst = int(math.floor((n_src - 1) * float(dst_fps) / eff_fps)) + 1
+    if grid == "official":
+        n_dst = official_resampled_frame_count(n_src, eff_fps, float(dst_fps))
+    else:
+        n_dst = int(math.floor((n_src - 1) * float(dst_fps) / eff_fps)) + 1
     if n_dst < 3:
         raise ValueError(
             f"Resampled clip has only {n_dst} frames (< 3 required for 50 Hz motion store)"
@@ -316,6 +425,7 @@ def compute_fk_motion_fields(
     model: mujoco.MjModel | None = None,
     xml_path: str | Path | None = None,
     smpl_fields: dict[str, np.ndarray] | None = None,
+    velocity_mode: str = "gradient",
 ) -> dict[str, np.ndarray]:
     """Compute all 14 canonical 50 Hz motion-store ``float32`` fields via MuJoCo FK.
 
@@ -328,47 +438,60 @@ def compute_fk_motion_fields(
         model: Optional pre-compiled kinematics ``mujoco.MjModel`` for batch speed.
         xml_path: Optional custom MJCF path when ``model`` is not provided.
         smpl_fields: Optional paired SMPL arrays; if ``None``, fills canonical placeholders.
+        velocity_mode: ``"gradient"`` (unsmoothed centered gradient & SO(3) log, matching
+            T800 store builder) or ``"official"`` (Gaussian sigma=2 smoothed body linear &
+            forward angular velocities + forward-diff ``dof_vels``, matching upstream
+            ``Humanoid_Batch.fk_batch`` for BONES-SEED G1 & LAFAN1).
     """
-    if abs(float(fps) - 50.0) > 1e-6:
-        raise ValueError(f"Canonical motion store requires fps=50.0, got {fps!r}")
+    if velocity_mode not in ("gradient", "official"):
+        raise ValueError(f"velocity_mode must be 'gradient' or 'official', got {velocity_mode!r}")
     rp = np.asarray(root_pos, dtype=np.float64)
-    rq = ensure_quat_continuity(root_quat_wxyz)
+    rq = ensure_quat_continuity(np.asarray(root_quat_wxyz, dtype=np.float64))
     jp = np.asarray(joint_pos, dtype=np.float64)
 
     n = int(rp.shape[0])
     if n < 3:
-        raise ValueError(f"Need at least 3 frames for finite-difference velocities, got {n}")
-    if rp.shape != (n, 3) or rq.shape != (n, 4) or jp.shape != (n, spec.dof):
-        raise ValueError(
-            f"Shape mismatch for {spec.name} (dof={spec.dof}): "
-            f"root_pos={rp.shape}, root_quat={rq.shape}, joint_pos={jp.shape}"
-        )
+        raise ValueError(f"Motion clip requires at least 3 frames, got {n}")
+    if rp.shape != (n, 3):
+        raise ValueError(f"root_pos shape {rp.shape} != ({n}, 3)")
+    if rq.shape != (n, 4):
+        raise ValueError(f"root_quat shape {rq.shape} != ({n}, 4)")
+    if jp.shape != (n, spec.dof):
+        raise ValueError(f"joint_pos shape {jp.shape} != ({n}, {spec.dof}) for {spec.name}")
     if not (np.isfinite(rp).all() and np.isfinite(rq).all() and np.isfinite(jp).all()):
-        raise ValueError("Non-finite values in input pose/joint trajectory")
+        raise ValueError("Non-finite input pose values")
 
     mj_model = model if model is not None else load_kinematics_model(spec, xml_path=xml_path)
-    mj_data = mujoco.MjData(mj_model)
+    data = mujoco.MjData(mj_model)
     body_ids = [mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_BODY, b) for b in spec.bodies]
+    if any(bid < 0 for bid in body_ids):
+        raise ValueError(f"MJCF missing one or more tracked bodies for {spec.name}")
 
-    body_pos = np.empty((n, len(body_ids), 3), dtype=np.float64)
-    body_quat = np.empty((n, len(body_ids), 4), dtype=np.float64)
+    nb = len(spec.bodies)
+    body_pos = np.empty((n, nb, 3), dtype=np.float64)
+    body_quat = np.empty((n, nb, 4), dtype=np.float64)
     for t in range(n):
-        mj_data.qpos[0:3] = rp[t]
-        mj_data.qpos[3:7] = rq[t]
-        mj_data.qpos[7 : 7 + spec.dof] = jp[t]
-        mujoco.mj_kinematics(mj_model, mj_data)
-        body_pos[t] = mj_data.xpos[body_ids]
-        body_quat[t] = mj_data.xquat[body_ids]
+        data.qpos[0:3] = rp[t]
+        data.qpos[3:7] = rq[t]
+        data.qpos[7 : 7 + spec.dof] = jp[t]
+        mujoco.mj_fwdPosition(mj_model, data)
+        body_pos[t] = data.xpos[body_ids]
+        body_quat[t] = data.xquat[body_ids]
 
     body_quat = ensure_quat_continuity(body_quat)
-    dt = 1.0 / float(fps)
-
-    # Root body is bodies[0]; using FK root keeps root_* consistent with body_*[0].
     root_pos_fk = body_pos[:, 0, :]
     root_quat_fk = body_quat[:, 0, :]
-    body_lin_vel = np.gradient(body_pos, dt, axis=0)
-    body_ang_vel = angular_velocity_wxyz(body_quat, fps=fps)
-    joint_vel = np.gradient(jp, dt, axis=0)
+
+    dt = 1.0 / float(fps)
+    if velocity_mode == "official":
+        body_lin_vel = gaussian_filter1d_nearest(np.gradient(body_pos, dt, axis=0), sigma=2.0)
+        body_ang_vel = official_angular_velocity_wxyz(body_quat, fps=fps, gaussian_sigma=2.0)
+        dq = (jp[1:] - jp[:-1]) / dt
+        joint_vel = np.concatenate([dq, dq[-2:-1]], axis=0)
+    else:
+        body_lin_vel = np.gradient(body_pos, dt, axis=0)
+        body_ang_vel = angular_velocity_wxyz(body_quat, fps=fps)
+        joint_vel = np.gradient(jp, dt, axis=0)
 
     robot_fields = {
         "root_pos": np.ascontiguousarray(root_pos_fk, dtype=np.float32),
@@ -397,20 +520,80 @@ def compute_fk_motion_fields(
     return {**robot_fields, **smpl}
 
 
+def _load_bones_headered_csv(
+    p: Path,
+    header: list[str],
+    rows: list[list[float]],
+    spec: RobotSpec,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Parse upstream BONES-SEED CSV (Frame, root_translate{X,Y,Z} [cm], root_rotate{X,Y,Z} [deg], *_dof [deg])."""
+    col_idx = {name.strip(): i for i, name in enumerate(header)}
+    req_root = (
+        "root_translateX",
+        "root_translateY",
+        "root_translateZ",
+        "root_rotateX",
+        "root_rotateY",
+        "root_rotateZ",
+    )
+    missing = [c for c in req_root if c not in col_idx]
+    if missing:
+        raise ValueError(f"BONES-SEED CSV {p} missing required root column(s): {missing}")
+
+    joint_indices: list[int] = []
+    for jname in spec.joints:
+        dof_col = f"{jname}_dof"
+        if dof_col in col_idx:
+            joint_indices.append(col_idx[dof_col])
+        elif jname in col_idx:
+            joint_indices.append(col_idx[jname])
+        else:
+            raise ValueError(f"BONES-SEED CSV {p} missing joint column {dof_col!r}")
+
+    arr = np.asarray(rows, dtype=np.float64)
+    root_pos = (
+        np.stack(
+            [
+                arr[:, col_idx["root_translateX"]],
+                arr[:, col_idx["root_translateY"]],
+                arr[:, col_idx["root_translateZ"]],
+            ],
+            axis=1,
+        )
+        / 100.0
+    )
+    euler_deg = np.stack(
+        [
+            arr[:, col_idx["root_rotateX"]],
+            arr[:, col_idx["root_rotateY"]],
+            arr[:, col_idx["root_rotateZ"]],
+        ],
+        axis=1,
+    )
+    root_quat = euler_xyz_deg_to_quat_wxyz(euler_deg)
+    joint_pos = np.deg2rad(arr[:, joint_indices])
+    return root_pos, ensure_quat_continuity(root_quat), joint_pos
+
+
 def load_csv_trajectory(
     csv_path: str | Path,
     spec: RobotSpec,
     *,
     quat_order: str = "xyzw",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Load a numeric ``(T, 7 + D)`` CSV trajectory ``[root_pos(3), root_quat(4), joint_pos(D)]``.
+    """Load a robot trajectory CSV in either BONES-SEED headered or numeric ``(T, 7+D)`` format.
 
-    Supports optional text header lines and configurable root quaternion ordering
-    (``xyzw`` default for upstream LAFAN1/Unitree CSVs, or ``wxyz``).
+    Automatically detects:
+      1. Upstream BONES-SEED flat CSVs with header columns ``root_translate{X,Y,Z}`` (cm),
+         ``root_rotate{X,Y,Z}`` (Euler ``xyz`` degrees), and ``<joint>_dof`` (degrees).
+      2. Numeric ``(T, 7 + D)`` CSVs ``[root_pos(3) [m], root_quat(4), joint_pos(D) [rad]]``
+         (such as upstream LAFAN1 G1 CSVs with ``quat_order="xyzw"`` or ``"wxyz"``).
     """
     if quat_order not in ("xyzw", "wxyz"):
         raise ValueError(f"quat_order must be 'xyzw' or 'wxyz', got {quat_order!r}")
     p = Path(csv_path)
+    header: list[str] | None = None
+    is_bones_header = False
     rows: list[list[float]] = []
     expected_cols = 7 + spec.dof
     with p.open("r", encoding="utf-8", newline="") as fh:
@@ -422,10 +605,19 @@ def load_csv_trajectory(
                 vals = [float(cell) for cell in raw]
             except ValueError:
                 if lineno == 1:
-                    # Skip optional text header row.
+                    header = [cell.strip() for cell in raw]
+                    header_set = set(header)
+                    is_bones_header = (
+                        "root_translateX" in header_set and "root_rotateX" in header_set
+                    )
                     continue
                 raise ValueError(f"Non-numeric CSV row at {p}:{lineno}") from None
-            if len(vals) != expected_cols:
+            if is_bones_header and header is not None:
+                if len(vals) != len(header):
+                    raise ValueError(
+                        f"CSV {p}:{lineno} has {len(vals)} columns, expected {len(header)} matching header"
+                    )
+            elif len(vals) != expected_cols:
                 raise ValueError(
                     f"CSV {p}:{lineno} has {len(vals)} columns, expected {expected_cols} "
                     f"(3 root_pos + 4 root_quat + {spec.dof} joints for {spec.name})"
@@ -433,6 +625,8 @@ def load_csv_trajectory(
             rows.append(vals)
     if len(rows) < 2:
         raise ValueError(f"CSV {p} has fewer than 2 numeric rows ({len(rows)})")
+    if is_bones_header and header is not None:
+        return _load_bones_headered_csv(p, header, rows, spec)
     arr = np.asarray(rows, dtype=np.float64)
     root_pos = arr[:, 0:3]
     root_quat = quat_xyzw_to_wxyz(arr[:, 3:7]) if quat_order == "xyzw" else arr[:, 3:7]

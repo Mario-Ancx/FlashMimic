@@ -437,7 +437,30 @@ def test_from_joints_mmap_verify_core_index_to_fail_closed_train_validate_only(
     assert sampled_frames.shape == (16,)
     assert (sampled_clips != 0).all()
 
-    # Fail-closed flashmimic-train --validate-only WITHOUT --allow-uniform-fallback!
+    # Omitting --clip-blacklist when core_index.json carries blacklist_sha256 MUST fail closed!
+    rc_missing_bl = cli_train.main(
+        [
+            "--config",
+            preset,
+            "--motion-manifest",
+            str(manifest_path),
+            "--mmap-sidecar",
+            str(mmap_dir),
+            "--core-index",
+            str(core_a),
+            "--source-core-sha256",
+            core_sha,
+            "--expected-active-clips",
+            "0",
+            "--output-dir",
+            str(tmp_path / f"run_missing_bl_{robot_arg}"),
+            "--validate-only",
+        ]
+    )
+    assert rc_missing_bl == 2
+
+    # Fail-closed flashmimic-train --validate-only WITHOUT --allow-uniform-fallback
+    # when matching --clip-blacklist + --clip-blacklist-sha256 is bound!
     out_run = tmp_path / f"run_{robot_arg}"
     rc = cli_train.main(
         [
@@ -451,6 +474,10 @@ def test_from_joints_mmap_verify_core_index_to_fail_closed_train_validate_only(
             str(core_a),
             "--source-core-sha256",
             core_sha,
+            "--clip-blacklist",
+            str(bl_path),
+            "--clip-blacklist-sha256",
+            _sha256_file(bl_path),
             "--expected-active-clips",
             "0",
             "--output-dir",
@@ -504,7 +531,7 @@ def test_core_index_without_mmap_matches_with_mmap(tmp_path: Path) -> None:
 
 def test_lafan1_converter_to_export_motion_pack_and_sim2sim_smoke(tmp_path: Path) -> None:
     csv_dir = tmp_path / "lafan1_csv"
-    # 610 frames @ 30 Hz -> floor((610 - 1) * 50 / 30) + 1 = 1016 frames @ 50 Hz -> 2 x 500-frame windows!
+    # 610 frames @ 30 Hz -> ceil((610 - 1) * 5 / 3) = 1015 frames @ 50 Hz -> 2 x 500-frame windows!
     rp, rq, jp = _synthetic_trajectory(G1, 610, phase=0.2, fps=30.0)
     _write_csv_trajectory(csv_dir / "walk1_subject5.csv", rp, rq, jp, quat_order="xyzw")
 
@@ -531,9 +558,19 @@ def test_lafan1_converter_to_export_motion_pack_and_sim2sim_smoke(tmp_path: Path
     win_m = json.loads(win_manifest_p.read_text(encoding="utf-8"))
     assert len(full_m["clips"]) == 1
     assert full_m["clips"][0]["id"] == "walk1_subject5"
-    assert full_m["clips"][0]["num_frames"] == 1016
+    assert full_m["clips"][0]["num_frames"] == 1015
     assert [c["id"] for c in win_m["clips"]] == ["walk1_subject5_seg00", "walk1_subject5_seg01"]
     assert all(c["num_frames"] == 500 for c in win_m["clips"])
+
+    # Window fields (including endpoint derivatives!) must match full-clip slices bit-for-bit.
+    with (
+        np.load(lafan_out / "full40/clips/000000.npz", allow_pickle=False) as full_z,
+        np.load(lafan_out / "windows862/clips/000000.npz", allow_pickle=False) as w0_z,
+        np.load(lafan_out / "windows862/clips/000001.npz", allow_pickle=False) as w1_z,
+    ):
+        for key in ("root_pos", "body_lin_vel_w", "body_ang_vel_w", "joint_vel"):
+            np.testing.assert_array_equal(w0_z[key], full_z[key][0:500])
+            np.testing.assert_array_equal(w1_z[key], full_z[key][500:1000])
 
     # Verify windows-862 store + mmap bitwise equality.
     assert (
@@ -999,3 +1036,781 @@ def test_terrain_demo_load_height_scan_and_train_validate_only(tmp_path: Path) -
         ]
     )
     assert rc_bad == 2
+
+
+# ---------------------------------------------------------------------------
+# 6. Regression suite for all P0-1..P0-3, P1-4..P1-7, P2-1..P2-6 invariants
+# ---------------------------------------------------------------------------
+
+
+def test_p0_1_bones_40_keyword_filter_canonical_stem_order_and_duplicate_smpl(tmp_path: Path) -> None:
+    from flashmimic.data.motion_store import KNOWN_G1_JUMP_CLIP_IDS, OFFICIAL_BONES_FILTER_KEYWORDS
+
+    assert len(OFFICIAL_BONES_FILTER_KEYWORDS) == 40
+    csv_root = tmp_path / "raw_csv"
+    # Deliberately place stems in reverse date directories to test case-sensitive stem sorting.
+    (csv_root / "220901").mkdir(parents=True)
+    (csv_root / "220101").mkdir(parents=True)
+
+    rp, rq, jp = _synthetic_trajectory(G1, 121, phase=0.1, fps=120.0)
+    _write_csv_trajectory(csv_root / "220901/Alpha__A001.csv", rp, rq, jp, quat_order="xyzw")
+    _write_csv_trajectory(csv_root / "220101/z_walk__A002.csv", rp, rq, jp, quat_order="xyzw")
+    _write_csv_trajectory(csv_root / "220101/alpha__A003.csv", rp, rq, jp, quat_order="xyzw")
+    _write_csv_trajectory(csv_root / "220101/cartwheel_R_003__A154_M.csv", rp, rq, jp, quat_order="xyzw")
+    _write_csv_trajectory(csv_root / "220101/sit_chair_001__A004.csv", rp, rq, jp, quat_order="xyzw")
+    for jid in KNOWN_G1_JUMP_CLIP_IDS:
+        _write_csv_trajectory(csv_root / "220101" / f"{jid}.csv", rp, rq, jp, quat_order="xyzw")
+
+    out_g1 = tmp_path / "g1_store"
+    assert cli_prepare_data.main(["build", "--csv-root", str(csv_root), "--output", str(out_g1)]) == 0
+    m = json.loads((out_g1 / "manifest.json").read_text(encoding="utf-8"))
+    # Strict ASCII case-sensitive stem order: 'Alpha__A001' < 'alpha__A003' < 'z_walk__A002'.
+    assert [c["id"] for c in m["clips"]] == ["Alpha__A001", "alpha__A003", "z_walk__A002"]
+    assert m["metadata"]["dropped_filtered"] == 2
+    assert m["metadata"]["dropped_excluded_ids"] == 5
+    # 121 @ 120 Hz -> stride 4 -> 31 @ 30 Hz -> 50 @ 50 Hz (exact official grid, 0 mod 5!).
+    assert all(c["num_frames"] == 50 for c in m["clips"])
+
+    # --for-t800 retains the 5 G1-only jump clips (still applying the 40-keyword filter).
+    out_for_t800 = tmp_path / "for_t800_store"
+    assert (
+        cli_prepare_data.main(
+            ["build", "--csv-root", str(csv_root), "--for-t800", "--output", str(out_for_t800)]
+        )
+        == 0
+    )
+    m_t800_src = json.loads((out_for_t800 / "manifest.json").read_text(encoding="utf-8"))
+    assert len(m_t800_src["clips"]) == 8
+    assert set(KNOWN_G1_JUMP_CLIP_IDS).issubset({c["id"] for c in m_t800_src["clips"]})
+
+    # Duplicate SMPL stems must fail closed instead of silently overwriting.
+    smpl_dup = tmp_path / "smpl_dup"
+    (smpl_dup / "a").mkdir(parents=True)
+    (smpl_dup / "b").mkdir(parents=True)
+    import pickle
+
+    payload = {
+        "fps": 50,
+        "pose_aa": np.zeros((50, 72), dtype=np.float32),
+        "smpl_joints": np.zeros((50, 24, 3), dtype=np.float32),
+        "transl": np.zeros((50, 3), dtype=np.float32),
+    }
+    for sub in ("a", "b"):
+        with (smpl_dup / sub / "Alpha__A001.pkl").open("wb") as fh:
+            pickle.dump(payload, fh)
+    with pytest.raises(ValueError, match="Duplicate SMPL stem"):
+        cli_prepare_data.main(
+            [
+                "build",
+                "--csv-root",
+                str(csv_root),
+                "--smpl-root",
+                str(smpl_dup),
+                "--output",
+                str(tmp_path / "dup_fail"),
+            ]
+        )
+
+
+def test_p0_1_reordered_manifest_blacklist_attack_rejected_across_core_and_sampler(
+    tmp_path: Path,
+) -> None:
+    """Negative test: same clip count + valid blacklist SHA + permuted manifest MUST fail closed."""
+    from flashmimic.config import load_config
+    from flashmimic.engine.motion import resolve_clip_blacklist
+    from flashmimic.engine.runner import AssetSpec, _build_verified_sampler, validate_training_config
+
+    in_dir = tmp_path / "raw"
+    in_dir.mkdir()
+    names = ["clip_a", "clip_b", "clip_c", "clip_d", "clip_e"]
+    for idx, nm in enumerate(names):
+        rp, rq, jp = _synthetic_trajectory(G1, 40 + 2 * idx, phase=0.3 * idx, fps=50.0)
+        np.savez(in_dir / f"{nm}.npz", fps=np.int32(50), root_pos=rp, root_quat=rq, joint_pos=jp)
+
+    store_dir = tmp_path / "store"
+    mmap_dir = tmp_path / "mmap"
+    assert (
+        cli_prepare_data.main(
+            [
+                "from-joints",
+                "--robot",
+                "g1",
+                "--input",
+                str(in_dir),
+                "--output",
+                str(store_dir),
+                "--mmap",
+                str(mmap_dir),
+            ]
+        )
+        == 0
+    )
+    bl_path = tmp_path / "pinned_bl.json"
+    bl_path.write_text(
+        json.dumps(
+            {
+                "total_clips": 5,
+                "excluded_clips": [1, 3],
+                "clip_ids": ["clip_b", "clip_d"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bl_sha = _sha256_file(bl_path)
+
+    # Canonical manifest passes both resolver and core-index.
+    m_path = store_dir / "manifest.json"
+    m_doc = json.loads(m_path.read_text(encoding="utf-8"))
+    excl, got_sha = resolve_clip_blacklist(
+        bl_path, expected_sha256=bl_sha, manifest_clip_names=[c["id"] for c in m_doc["clips"]]
+    )
+    assert excl == {1, 3} and got_sha == bl_sha
+
+    # Permute manifest order while keeping identical clip count (5) and identical blacklist SHA!
+    perm_doc = copy.deepcopy(m_doc)
+    perm_doc["clips"] = list(reversed(perm_doc["clips"]))
+    for i, c in enumerate(perm_doc["clips"]):
+        c["source_clip_id"] = i
+    perm_manifest = store_dir / "manifest_permuted.json"
+    perm_manifest.write_text(json.dumps(perm_doc), encoding="utf-8")
+
+    # 1) Direct resolver MUST fail closed.
+    with pytest.raises(ValueError, match="positional/name binding mismatch"):
+        resolve_clip_blacklist(
+            bl_path,
+            expected_sha256=bl_sha,
+            manifest_clip_names=[c["id"] for c in perm_doc["clips"]],
+        )
+
+    # 2) core-index MUST fail closed on permuted manifest.
+    with pytest.raises(ValueError, match="positional/name binding mismatch"):
+        build_core_index(perm_manifest, tmp_path / "core_perm.json", blacklist_path=bl_path, num_prototypes=2)
+
+    # 3) Runtime _build_verified_sampler MUST fail closed even with uniform fallback + valid SHA!
+    cfg = load_config(
+        "configs/g1_default.yaml",
+        clip_blacklist=bl_path,
+        clip_blacklist_sha256=bl_sha,
+    )
+    cfg["flashmimic"]["expected_active_clips"] = None
+    resolved = validate_training_config(cfg, allow_uniform_fallback=True, require_runnable=True)
+    ref, ends = load_store_tensor(mmap_dir, m_path, spec=G1, device="cpu")
+    assets = AssetSpec(
+        motion_ref=ref,
+        motion_ends=ends,
+        motion_manifest_path=perm_manifest,
+    )
+    with pytest.raises(ValueError, match="positional/name binding mismatch"):
+        _build_verified_sampler(resolved, ref, ends, assets, device="cpu")
+
+
+def test_p0_2_paired_bones_build_stdlib_pickle_official_grid_and_velocities(tmp_path: Path) -> None:
+    import pickle
+    from flashmimic.data.kinematics import (
+        gaussian_filter1d_nearest,
+        official_resampled_frame_count,
+    )
+
+    # Exact official grid lengths (0, 2, 4 mod 5; matches Idle_Left_001__A017_M = 3825 @ 2296).
+    assert official_resampled_frame_count(31, 30.0, 50.0) == 50
+    assert official_resampled_frame_count(2296, 30.0, 50.0) == 3825
+    assert official_resampled_frame_count(600, 30.0, 50.0) == 999
+    assert official_resampled_frame_count(601, 30.0, 50.0) == 1000
+    assert official_resampled_frame_count(301, 30.0, 50.0) == 500
+
+    # Paired build succeeds with stdlib pickle (zero joblib / zero gear_sonic!).
+    csv_root = tmp_path / "raw"
+    smpl_root = tmp_path / "smpl"
+    csv_root.mkdir()
+    smpl_root.mkdir()
+    rp, rq, jp = _synthetic_trajectory(G1, 121, phase=0.2, fps=120.0)
+    _write_csv_trajectory(csv_root / "x__A001.csv", rp, rq, jp, quat_order="xyzw")
+
+    # Also test real upstream BONES-SEED headered CSV format (cm + Euler xyz degrees + *_dof degrees).
+    header = [
+        "Frame",
+        "root_translateX", "root_translateY", "root_translateZ",
+        "root_rotateX", "root_rotateY", "root_rotateZ",
+        *[f"{j}_dof" for j in G1.joints],
+    ]
+    with (csv_root / "y_headered__A002.csv").open("w", encoding="utf-8") as fh:
+        fh.write(",".join(header) + "\n")
+        for t in range(121):
+            vals = [float(t), 100.0 * rp[t, 0], 100.0 * rp[t, 1], 100.0 * rp[t, 2], 0.0, 0.0, 15.0 * t / 120.0]
+            vals.extend(np.rad2deg(jp[t]).tolist())
+            fh.write(",".join(f"{v:.6f}" for v in vals) + "\n")
+
+    smpl_50 = {
+        "fps": 50,
+        "pose_aa": np.zeros((50, 72), dtype=np.float32),
+        "smpl_joints": np.zeros((50, 24, 3), dtype=np.float32),
+        "transl": np.zeros((50, 3), dtype=np.float32),
+    }
+    with (smpl_root / "x__A001.pkl").open("wb") as fh:
+        pickle.dump(smpl_50, fh)
+
+    out_paired = tmp_path / "paired"
+    assert (
+        cli_prepare_data.main(
+            [
+                "build",
+                "--csv-root",
+                str(csv_root),
+                "--smpl-root",
+                str(smpl_root),
+                "--output",
+                str(out_paired),
+            ]
+        )
+        == 0
+    )
+    m = json.loads((out_paired / "manifest.json").read_text(encoding="utf-8"))
+    assert [c["id"] for c in m["clips"]] == ["x__A001", "y_headered__A002"]
+    assert [c["has_smpl"] for c in m["clips"]] == [True, False]
+    assert [c["num_frames"] for c in m["clips"]] == [50, 50]
+    with np.load(out_paired / "clips/000000.npz", allow_pickle=False) as z:
+        assert z["smpl_root_quat_w"].shape == (50, 4)
+        np.testing.assert_allclose(np.linalg.norm(z["smpl_root_quat_w"], axis=-1), 1.0, atol=1e-5)
+        # Verify official Gaussian sigma=2 velocity smoothing matches body_lin_vel_w.
+        expected_lv = gaussian_filter1d_nearest(np.gradient(z["body_pos_w"].astype(np.float64), 0.02, axis=0), sigma=2.0)
+        np.testing.assert_allclose(z["body_lin_vel_w"], expected_lv.astype(np.float32), atol=1e-4)
+
+    # Frame-count mismatch (51-frame PKL vs 50-frame official grid) MUST fail closed.
+    smpl_51 = {
+        "fps": 50,
+        "pose_aa": np.zeros((51, 72), dtype=np.float32),
+        "smpl_joints": np.zeros((51, 24, 3), dtype=np.float32),
+        "transl": np.zeros((51, 3), dtype=np.float32),
+    }
+    with (smpl_root / "x__A001.pkl").open("wb") as fh:
+        pickle.dump(smpl_51, fh)
+    with pytest.raises(ValueError, match="pose_aa"):
+        cli_prepare_data.main(
+            [
+                "build",
+                "--csv-root",
+                str(csv_root),
+                "--smpl-root",
+                str(smpl_root),
+                "--output",
+                str(tmp_path / "paired_mismatch"),
+            ]
+        )
+
+
+def test_p1_4_unified_exclusions_clean_split_zero_false_drops_core_bl_enforce_and_b2_subset(
+    tmp_path: Path,
+) -> None:
+    from flashmimic.config import load_config
+    from flashmimic.data.core_index import _load_blacklist_positions
+    from flashmimic.engine.motion import load_clip_blacklist, resolve_clip_blacklist
+    from flashmimic.engine.runner import (
+        AssetSpec,
+        _build_verified_sampler,
+        _resolve_assets_motion,
+        validate_training_config,
+    )
+
+    # 1. Strict packed-position vs source_clip_id agreement across core-index and training!
+    fake_clips = [
+        {"id": f"c{i}", "source_clip_id": sid}
+        for i, sid in enumerate([11, 6, 1, 42])
+    ]
+    jsonl_p = tmp_path / "ex.jsonl"
+    jsonl_p.write_text('{"clip_idx": 1}\n', encoding="utf-8")
+    excl_core, _ = _load_blacklist_positions(jsonl_p, fake_clips)
+    excl_train = load_clip_blacklist(jsonl_p, manifest_clip_names=[c["id"] for c in fake_clips], manifest_source_ids=[11, 6, 1, 42])
+    assert excl_core == excl_train == {1}
+
+    # 2. Clean actor train split (0 blacklisted names present) with full G1 blacklist -> 0 false exclusions!
+    g1_bl = REPO_ROOT / "configs/data/g1_flat_blacklist.json"
+    clean_subset = [{"id": f"clean_train_clip_{i:04d}__A001", "source_clip_id": i} for i in range(500)]
+    excl_clean, _ = _load_blacklist_positions(g1_bl, clean_subset)
+    assert excl_clean == set()
+
+    # 3. 9-row store with blacklist_sha256 enforcement in _build_verified_sampler!
+    in_dir = tmp_path / "raw9"
+    in_dir.mkdir()
+    for i in range(9):
+        rp, rq, jp = _synthetic_trajectory(G1, 35 + i, phase=0.25 * i, fps=50.0)
+        np.savez(in_dir / f"m_{i:02d}.npz", fps=np.int32(50), root_pos=rp, root_quat=rq, joint_pos=jp)
+    store9 = tmp_path / "store9"
+    mmap9 = tmp_path / "mmap9"
+    assert cli_prepare_data.main(["from-joints", "--robot", "g1", "--input", str(in_dir), "--output", str(store9), "--mmap", str(mmap9)]) == 0
+    m9_path = store9 / "manifest.json"
+    bl9 = tmp_path / "bl9.json"
+    bl9.write_text(json.dumps({"total_clips": 9, "excluded_clips": [0], "clip_ids": ["m_00"]}), encoding="utf-8")
+    bl9_sha = _sha256_file(bl9)
+    core9 = tmp_path / "core9.json"
+    build_core_index(m9_path, core9, mmap_dir=mmap9, blacklist_path=bl9, num_prototypes=3, seed=42)
+    core9_sha = _sha256_file(core9)
+
+    # Omitting clip_blacklist_path MUST fail closed in _build_verified_sampler!
+    cfg_no_bl = load_config("configs/g1_default.yaml", core_index=core9, source_core_sha256=core9_sha)
+    cfg_no_bl["flashmimic"]["expected_active_clips"] = None
+    with pytest.raises(ValueError, match="blacklist_sha256"):
+        validate_training_config(cfg_no_bl, require_runnable=True)
+
+    # Binding matching blacklist -> 8 active clips and 0 excluded draws across 2,000 samples!
+    cfg_ok = load_config(
+        "configs/g1_default.yaml",
+        core_index=core9,
+        source_core_sha256=core9_sha,
+        clip_blacklist=bl9,
+        clip_blacklist_sha256=bl9_sha,
+    )
+    cfg_ok["flashmimic"]["expected_active_clips"] = 8
+    resolved_ok = validate_training_config(cfg_ok, require_runnable=True)
+    ref9, ends9 = load_store_tensor(mmap9, m9_path, spec=G1, device="cpu")
+    sampler, _ = _build_verified_sampler(
+        resolved_ok, ref9, ends9, AssetSpec(motion_ref=ref9, motion_ends=ends9, motion_manifest_path=m9_path), device="cpu"
+    )
+    assert sampler.num_active_clips == 8
+    sampler.set_schedule(1.0)  # Past warmup -> full active pool!
+    drawn, _ = sampler.sample(2000)
+    assert (drawn != 0).all()
+
+    # 4. Binding full G1 blacklist with custom 9-row core MUST preserve expected_active_clips=129430 and fail!
+    rc_9_vs_129k = cli_train.main(
+        [
+            "--config",
+            "configs/g1_default.yaml",
+            "--core-index",
+            str(core9),
+            "--source-core-sha256",
+            core9_sha,
+            "--clip-blacklist",
+            "configs/data/g1_flat_blacklist.json",
+            "--output-dir",
+            str(tmp_path / "reject_9_vs_129k"),
+            "--validate-only",
+        ]
+    )
+    assert rc_9_vs_129k == 2
+
+    # 5. B2 subsetting reconciliation: manifest containing a jump clip in dropped_jump_clips!
+    bl_jump = tmp_path / "bl_jump.json"
+    bl_jump.write_text(
+        json.dumps(
+            {
+                "total_clips": 8,
+                "excluded_clips": [1],
+                "clip_ids": ["m_01"],
+                "dropped_jump_clips": [{"source_clip_id": 8, "clip_id": "m_08"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bl_jump_sha = _sha256_file(bl_jump)
+    core_b2 = tmp_path / "core_b2.json"
+    build_core_index(m9_path, core_b2, mmap_dir=mmap9, blacklist_path=bl_jump, num_prototypes=3, seed=42)
+    b2_doc = json.loads(core_b2.read_text(encoding="utf-8"))
+    assert b2_doc["eligible"] == list(range(8))  # m_08 dropped from eligible!
+    assert b2_doc["active_clips"] == 7
+
+    cfg_b2 = load_config(
+        "configs/g1_default.yaml",
+        core_index=core_b2,
+        source_core_sha256=_sha256_file(core_b2),
+        clip_blacklist=bl_jump,
+        clip_blacklist_sha256=bl_jump_sha,
+    )
+    cfg_b2["flashmimic"]["expected_active_clips"] = 7
+    res_b2 = validate_training_config(cfg_b2, require_runnable=True)
+    assets_b2 = AssetSpec(motion_store_dir=mmap9, motion_manifest_path=m9_path)
+    ref_b2, ends_b2, cids_b2 = _resolve_assets_motion(res_b2, assets_b2, "cpu")
+    assert len(ends_b2) == 8
+    sampler_b2, _ = _build_verified_sampler(res_b2, ref_b2, ends_b2, assets_b2, corpus_clip_ids=cids_b2, device="cpu")
+    assert sampler_b2.num_active_clips == 7
+    # Also ensure resolve_clip_blacklist fails on wrong-SHA!
+    with pytest.raises(ValueError, match="sha256 mismatch"):
+        resolve_clip_blacklist(bl_jump, expected_sha256="0" * 64)
+
+
+def test_p1_5_lafan1_40_canonical_lengths_sum_441120_and_862_windows_and_order_file(tmp_path: Path) -> None:
+    from flashmimic.data.kinematics import official_resampled_frame_count
+    from flashmimic.data.lafan1 import CANONICAL_LAFAN1_G1_CLIPS, convert_lafan1_csvs
+
+    assert len(CANONICAL_LAFAN1_G1_CLIPS) == 40
+    total_30 = sum(n30 for _, n30, _ in CANONICAL_LAFAN1_G1_CLIPS)
+    total_50 = sum(official_resampled_frame_count(n30, 30.0, 50.0) for _, n30, _ in CANONICAL_LAFAN1_G1_CLIPS)
+    assert total_30 == 264705
+    assert total_50 == 441120
+    win_ids: list[str] = []
+    for stem, n30, exp_n50 in CANONICAL_LAFAN1_G1_CLIPS:
+        got_n50 = official_resampled_frame_count(n30, 30.0, 50.0)
+        assert got_n50 == exp_n50
+        for k in range(got_n50 // 500):
+            win_ids.append(f"{stem}_seg{k:02d}")
+    assert len(win_ids) == 862
+    assert win_ids[102] == "dance2_subject3_seg19"
+    assert win_ids[240] == "fight1_subject2_seg01"
+    assert win_ids[386] == "jumps1_subject2_seg03"
+    assert win_ids[638] == "walk1_subject5_seg07"
+    assert win_ids[674] == "walk2_subject1_seg17"
+
+    # Boundary probes: 600 -> 999 (1 window), 601 -> 1000 (2 windows), 301 -> 500 (1 window) + order-file SHA check!
+    csv_dir = tmp_path / "lf_probe"
+    csv_dir.mkdir()
+    for nm, n_src in (("b_clip", 601), ("a_clip", 301)):
+        rp, rq, jp = _synthetic_trajectory(G1, n_src, phase=0.1, fps=30.0)
+        _write_csv_trajectory(csv_dir / f"{nm}.csv", rp, rq, jp, quat_order="xyzw")
+
+    order_f = tmp_path / "order.txt"
+    order_f.write_text(
+        f"{_sha256_file(csv_dir / 'b_clip.csv')}  b_clip.csv\n"
+        f"{_sha256_file(csv_dir / 'a_clip.csv')}  a_clip.csv\n",
+        encoding="utf-8",
+    )
+    res = convert_lafan1_csvs(csv_dir, tmp_path / "lf_out", mode="both", order_file=order_f)
+    assert res["order_verified"] is True
+    full_m = json.loads((tmp_path / "lf_out/full40/manifest.json").read_text(encoding="utf-8"))
+    win_m = json.loads((tmp_path / "lf_out/windows862/manifest.json").read_text(encoding="utf-8"))
+    # Preserves explicit order_file ordering (b_clip BEFORE a_clip)!
+    assert [(c["id"], c["num_frames"]) for c in full_m["clips"]] == [("b_clip", 1000), ("a_clip", 500)]
+    assert [c["id"] for c in win_m["clips"]] == ["b_clip_seg00", "b_clip_seg01", "a_clip_seg00"]
+
+    # Tampered SHA in order_file MUST fail closed.
+    bad_order = tmp_path / "bad_order.txt"
+    bad_order.write_text(f"{'0' * 64}  b_clip.csv\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        convert_lafan1_csvs(csv_dir, tmp_path / "lf_bad", mode="full-40", order_file=bad_order)
+
+
+def test_p0_3_p1_6_p1_7_t800_sharded_retarget_ordering_head_residual_source_sha_and_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test T800 (num_frames, id) ordering, isolated shards, source SHA, head residual, and merge-t800-shards."""
+    import types
+    import flashmimic.data.retarget_t800_emr as em
+
+    # Verify T800 preset pins expected_active_clips=129300.
+    t800_yaml = yaml.safe_load((REPO_ROOT / "configs/t800_default.yaml").read_text(encoding="utf-8"))
+    assert t800_yaml["flashmimic"]["expected_active_clips"] == 129300
+
+    # Build a 6-clip SMPL-paired source manifest with non-monotonic lengths.
+    src_dir = tmp_path / "src_paired"
+    (src_dir / "clips").mkdir(parents=True)
+    specs_in = [
+        ("z_long", 50),
+        ("b_short", 30),
+        ("a_short", 30),
+        ("c_mid", 40),
+        ("d_long", 50),
+        ("a_mid", 40),
+    ]
+    from flashmimic.data.kinematics import compute_fk_motion_fields, load_kinematics_model
+    from flashmimic.data.robot_motions import ROBOT_FIELD_SHAPES
+    from flashmimic.data.motion_store import SMPL_SHAPES
+
+    g1_model = load_kinematics_model(G1)
+    src_clips = []
+    for i, (cid, n_f) in enumerate(specs_in):
+        rp, rq, jp = _synthetic_trajectory(G1, n_f, phase=0.1 * i, fps=50.0)
+        smpl = {
+            "smpl_pose": np.zeros((n_f, 72), dtype=np.float32),
+            "smpl_joints": np.zeros((n_f, 24, 3), dtype=np.float32),
+            "smpl_transl": np.zeros((n_f, 3), dtype=np.float32),
+            "smpl_root_quat_w": np.tile(np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32), (n_f, 1)),
+        }
+        fields = compute_fk_motion_fields(G1, rp, rq, jp, fps=50.0, model=g1_model, smpl_fields=smpl)
+        rel = f"clips/{i:06d}.npz"
+        np.savez(src_dir / rel, fps=np.int32(50), **fields)
+        src_clips.append(
+            {
+                "id": cid,
+                "source_clip_id": i,
+                "path": rel,
+                "num_frames": n_f,
+                "fps": 50,
+                "sha256": _sha256_file(src_dir / rel),
+                "has_smpl": True,
+            }
+        )
+    all_fields = ROBOT_FIELD_SHAPES | SMPL_SHAPES
+    src_manifest_p = src_dir / "manifest.json"
+    src_manifest_p.write_text(
+        json.dumps(
+            {
+                "schema": "unilab.sonic.motion",
+                "version": 1,
+                "fps": 50,
+                "joint_order": list(G1.joints),
+                "body_order": list(G1.bodies),
+                "fields": [{"name": k, "dtype": "float32", "shape": ["num_frames", *t]} for k, t in all_fields.items()],
+                "clips": src_clips,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Mock minimal EMR runtime + deterministic solver with REVERSED joint names.
+    head_bias = {"val": 0.0}
+    reversed_joints = list(reversed(T800.joints))
+
+    class FakeRetargeter:
+        def __init__(self, robot, cfg_p, **kw):
+            self.model = types.SimpleNamespace(joint_names=reversed_joints)
+
+        def frames(self, hm):
+            return {"n": hm.num_frames}
+
+        def retarget_frames(self, frames_list, fps, **kw):
+            qs = []
+            for fr in frames_list:
+                n = fr["n"]
+                q = np.zeros((n, 7 + T800.dof), dtype=np.float64)
+                q[:, 2] = 1.0
+                q[:, 3] = 1.0
+                # Put head_bias on the two head joints in reversed_joints order (indices 0 and 1 in reversed!).
+                q[:, 7 + reversed_joints.index(T800.joints[-1])] = head_bias["val"]
+                qs.append(q)
+            return qs, {}
+
+        def sanity(self, q):
+            return {"nonfinite": False, "limit_violation_config": 0.0}
+
+        def recover_clip(self, fr, fps):
+            return None
+
+    fake_solvers = types.SimpleNamespace(configure_jax_env=lambda: None, set_cpu_device_count=lambda n: None)
+    fake_jax_setup = types.SimpleNamespace(trim_heap=lambda: None)
+    fake_emr = types.ModuleType("emr")
+    fake_emr.solvers = fake_solvers
+    monkeypatch.setitem(sys.modules, "emr", fake_emr)
+    monkeypatch.setitem(sys.modules, "emr.solvers", fake_solvers)
+    monkeypatch.setitem(sys.modules, "emr.solvers.jax_setup", fake_jax_setup)
+    monkeypatch.setattr(em, "get_t800_retargeter_class", lambda: FakeRetargeter)
+    monkeypatch.setattr(
+        em,
+        "load_smpl_npz_to_human_motion",
+        lambda path, sanitize=True: types.SimpleNamespace(num_frames=int(np.load(path)["root_pos"].shape[0])),
+    )
+
+    out_sharded = tmp_path / "t800_sharded"
+    # Run shard 0/2 then shard 1/2 -> isolated under shards/shard_000_of_002 and shard_001_of_002!
+    r0 = em.retarget_manifest_to_t800(src_manifest_p, out_sharded, shard="0/2", chunk_size=2)
+    assert not (out_sharded / "motion-store/manifest.json").exists()
+    assert r0["clips"] == 3
+    # Attempting merge before shard 1/2 finishes MUST fail closed!
+    with pytest.raises(ValueError, match="Incomplete T800 shards"):
+        em.merge_t800_shards(out_sharded, source_manifest=src_manifest_p)
+
+    r1 = em.retarget_manifest_to_t800(src_manifest_p, out_sharded, shard="1/2", chunk_size=2)
+    assert r1["clips"] == 3
+
+    # Merge via CLI -> publishes canonical (num_frames, id) manifest + mmap!
+    assert (
+        cli_prepare_data.main(
+            [
+                "merge-t800-shards",
+                "--manifest",
+                str(src_manifest_p),
+                "--output",
+                str(out_sharded),
+                "--mmap",
+            ]
+        )
+        == 0
+    )
+    merged_m = json.loads((out_sharded / "motion-store/manifest.json").read_text(encoding="utf-8"))
+    expected_order = sorted(specs_in, key=lambda x: (x[1], x[0]))
+    assert [(c["id"], c["num_frames"], c["source_clip_id"]) for c in merged_m["clips"]] == [
+        (cid, nf, idx) for idx, (cid, nf) in enumerate(expected_order)
+    ]
+    assert (
+        cli_prepare_data.main(
+            [
+                "verify",
+                "--manifest",
+                str(out_sharded / "motion-store/manifest.json"),
+                "--mmap",
+                str(out_sharded / "mmap"),
+                "--robot",
+                "t800",
+                "--receipt",
+                str(tmp_path / "t800_merged_verify.json"),
+            ]
+        )
+        == 0
+    )
+
+    # P1-7: head residual > 1e-5 MUST fail closed!
+    head_bias["val"] = 0.05
+    with pytest.raises(RuntimeError, match="head_residual_rad"):
+        em.retarget_manifest_to_t800(src_manifest_p, tmp_path / "t800_bad_head", shard="0/1")
+    head_bias["val"] = 0.0
+
+    # P1-7: tampered source clip SHA-256 in source manifest MUST fail closed!
+    bad_src = json.loads(src_manifest_p.read_text(encoding="utf-8"))
+    bad_src["clips"][0]["sha256"] = "0" * 64
+    bad_m_p = src_dir / "bad_manifest.json"
+    bad_m_p.write_text(json.dumps(bad_src), encoding="utf-8")
+    with pytest.raises(ValueError, match="Source clip SHA-256 mismatch"):
+        em.retarget_manifest_to_t800(bad_m_p, tmp_path / "t800_bad_sha", shard="0/1")
+
+
+def test_p1_7_and_p2_all_six_defects_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cover P1-7 (core-index array/NPZ tampering) and P2-1..P2-6 cleanly."""
+    from flashmimic.data import retarget_t800_emr as em
+    from flashmimic.engine.runner import _extract_manifest_clip_ids
+
+    # Build a small 4-clip store + mmap.
+    in_dir = tmp_path / "raw4"
+    in_dir.mkdir()
+    for i in range(4):
+        rp, rq, jp = _synthetic_trajectory(G1, 40 + 2 * i, phase=0.2 * i, fps=50.0)
+        np.savez(in_dir / f"c{i}.npz", fps=np.int32(50), root_pos=rp, root_quat=rq, joint_pos=jp)
+    store4 = tmp_path / "store4"
+    mmap4 = tmp_path / "mmap4"
+    assert cli_prepare_data.main(["from-joints", "--robot", "g1", "--input", str(in_dir), "--output", str(store4), "--mmap", str(mmap4)]) == 0
+    m4_path = store4 / "manifest.json"
+
+    # P2-2: source_idx alias produces identical IDs in core-index and runner!
+    alias_doc = json.loads(m4_path.read_text(encoding="utf-8"))
+    for c, sid in zip(alias_doc["clips"], [11, 6, 1, 42], strict=True):
+        c.pop("source_clip_id")
+        c["source_idx"] = sid
+    alias_m = store4 / "alias.json"
+    alias_m.write_text(json.dumps(alias_doc), encoding="utf-8")
+    alias_core = tmp_path / "alias_core.json"
+    build_core_index(alias_m, alias_core, num_prototypes=2, seed=42)
+    assert _extract_manifest_clip_ids(alias_m) == json.loads(alias_core.read_text(encoding="utf-8"))["eligible"] == [11, 6, 1, 42]
+
+    # P1-7: tampering with mmap array bytes MUST fail core-index!
+    arr = np.load(mmap4 / "arrays/joint_pos.npy", mmap_mode="r+")
+    arr[:10] = 9999.0
+    arr.flush()
+    del arr
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        build_core_index(m4_path, tmp_path / "tampered_core.json", mmap_dir=mmap4, num_prototypes=2)
+
+    # P1-7: tampering with NPZ clip bytes MUST fail core-index (without mmap)!
+    clip0 = store4 / "clips/000000.npz"
+    orig_bytes = clip0.read_bytes()
+    clip0.write_bytes(orig_bytes + b"\x00")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        build_core_index(m4_path, tmp_path / "tampered_npz_core.json", mmap_dir=None, num_prototypes=2)
+    clip0.write_bytes(orig_bytes)
+
+    # P2-3: deleting clip_source_ids from metadata.json MUST fail verify identically to load_store_tensor!
+    mmap4_clean = tmp_path / "mmap4_clean"
+    assert cli_prepare_data.main(["mmap", "--manifest", str(m4_path), "--output", str(mmap4_clean)]) == 0
+    meta_p = mmap4_clean / "metadata.json"
+    md = json.loads(meta_p.read_text(encoding="utf-8"))
+    del md["clip_source_ids"]
+    meta_p.write_text(json.dumps(md), encoding="utf-8")
+    with pytest.raises(ValueError, match="clip_source_ids"):
+        cli_prepare_data.main(
+            ["verify", "--manifest", str(m4_path), "--mmap", str(mmap4_clean), "--receipt", str(tmp_path / "r.json")]
+        )
+
+    # P2-1: cli/train.py resolves configs/data/... from an empty CWD AND rejects missing/bad-SHA blacklist at --validate-only!
+    empty_cwd = tmp_path / "empty_cwd"
+    empty_cwd.mkdir()
+    monkeypatch.chdir(empty_cwd)
+    out_empty = tmp_path / "out_empty_cwd"
+    rc_ok = cli_train.main(
+        [
+            "--config",
+            "g1_default.yaml",
+            "--clip-blacklist",
+            "configs/data/g1_flat_blacklist.json",
+            "--allow-uniform-fallback",
+            "--output-dir",
+            str(out_empty),
+            "--validate-only",
+        ]
+    )
+    assert rc_ok == 0
+    saved_cfg = json.loads((out_empty / "config.json").read_text(encoding="utf-8"))["config"]
+    assert Path(saved_cfg["flashmimic"]["clip_blacklist_path"]).is_file()
+
+    assert (
+        cli_train.main(
+            [
+                "--config",
+                "g1_default.yaml",
+                "--clip-blacklist",
+                "missing.json",
+                "--allow-uniform-fallback",
+                "--output-dir",
+                str(tmp_path / "out_missing_bl"),
+                "--validate-only",
+            ]
+        )
+        == 2
+    )
+    wrong_bl = tmp_path / "wrong_bl.json"
+    wrong_bl.write_text('{"excluded_clips": [0]}', encoding="utf-8")
+    assert (
+        cli_train.main(
+            [
+                "--config",
+                "g1_default.yaml",
+                "--clip-blacklist",
+                str(wrong_bl),
+                "--allow-uniform-fallback",
+                "--output-dir",
+                str(tmp_path / "out_wrong_sha_bl"),
+                "--validate-only",
+            ]
+        )
+        == 2
+    )
+
+    # P2-4: terrain floor_z rejects NaN everywhere and aligns active boxes to non-zero floor_z=2.0!
+    with pytest.raises(ValueError, match="finite"):
+        cli_prepare_data.main(["terrain-demo", "--floor-z", "nan", "--output", str(tmp_path / "nan.npz")])
+
+    elev_pack = tmp_path / "floor2.npz"
+    assert (
+        cli_prepare_data.main(
+            ["terrain-demo", "--num-scenes", "16", "--seed", "42", "--floor-z", "2.0", "--output", str(elev_pack)]
+        )
+        == 0
+    )
+    tp2 = TerrainPack.load(elev_pack, device="cpu")
+    assert tp2.floor_z == pytest.approx(2.0)
+    act_mask = tp2.table_active.numpy() > 0.5
+    act_bottoms = tp2.table_pos.numpy()[act_mask, 2] - tp2.table_half.numpy()[act_mask, 2]
+    act_tops = tp2.table_pos.numpy()[act_mask, 2] + tp2.table_half.numpy()[act_mask, 2]
+    np.testing.assert_allclose(act_bottoms, 2.0, atol=1e-5)
+    assert float(act_tops.min()) > 2.04
+
+    # Hand-crafted NaN floor_z pack must fail AnalyticalTerrainTable.load, TerrainPack.load, and cli/train!
+    nan_pack = tmp_path / "crafted_nan.npz"
+    with np.load(elev_pack, allow_pickle=False) as src_z:
+        d_nan = {k: src_z[k] for k in src_z.files}
+    d_nan["floor_z"] = np.asarray(np.nan, dtype=np.float32)
+    np.savez(nan_pack, **d_nan)
+    with pytest.raises(ValueError, match="floor_z"):
+        AnalyticalTerrainTable.load(nan_pack)
+    with pytest.raises(ValueError, match="floor_z"):
+        TerrainPack.load(nan_pack, device="cpu")
+    assert (
+        cli_train.main(
+            [
+                "--config",
+                "g1_terrain.yaml",
+                "--terrain-pack",
+                str(nan_pack),
+                "--allow-uniform-fallback",
+                "--output-dir",
+                str(tmp_path / "nan_tr"),
+                "--validate-only",
+            ]
+        )
+        == 2
+    )
+
+    # P2-5: exact 180-deg mixed-axis rotation round-trips cleanly (< 1e-12 error, 0 false clamps).
+    r_half = np.array([[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64)
+    err_half = float(np.max(np.abs(em._rotvec_to_matrix(em._matrix_to_rotvec(r_half)) - r_half)))
+    assert err_half < 1e-12
+
+    # P2-6: sanitize_config_dict_for_upstream_emr allowlists only standard SelfCollisionSpec keys!
+    san, _, _ = em.sanitize_config_dict_for_upstream_emr(
+        {"frames": [], "self_collision": {"max_rows": 32, "margin": 0.006, "extra_custom": 1, "pair_margin_overrides": {}}}
+    )
+    assert san["self_collision"] == {"max_rows": 32, "margin": 0.006}

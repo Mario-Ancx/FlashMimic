@@ -127,6 +127,11 @@ def generate_terrain_demo_pack(
     """Generate and verify a deterministic synthetic ``<=12-box`` ``TerrainPack`` ``.npz``."""
     if isinstance(num_scenes, bool) or not isinstance(num_scenes, int) or num_scenes < 1:
         raise ValueError(f"num_scenes must be an integer >= 1, got {num_scenes!r}")
+    if isinstance(floor_z, bool) or not isinstance(floor_z, (int, float, np.integer, np.floating)):
+        raise ValueError(f"floor_z must be a finite real number, got {floor_z!r}")
+    floor_val = float(floor_z)
+    if not math.isfinite(floor_val):
+        raise ValueError(f"floor_z must be finite (no NaN/Inf), got {floor_z!r}")
 
     rng = np.random.default_rng(int(seed))
     builders = (
@@ -144,6 +149,7 @@ def generate_terrain_demo_pack(
     scene_families: list[str] = []
     family_ids = np.empty((num_scenes,), dtype=np.int32)
     family_counts: dict[str, int] = {fam: 0 for fam in TERRAIN_DEMO_FAMILIES}
+    parked_z = min(-10.0, floor_val - 10.0)
 
     for i in range(num_scenes):
         fam_idx = i % len(TERRAIN_DEMO_FAMILIES)
@@ -151,7 +157,14 @@ def generate_terrain_demo_pack(
         obbs = builders[fam_idx](rng)
         if not (1 <= len(obbs) <= MAX_TERRAIN_BOXES):
             raise RuntimeError(f"Generated scene {i} had {len(obbs)} boxes")
+        if floor_val != 0.0:
+            for box in obbs:
+                box["pos_w"][2] = float(box["pos_w"][2]) + floor_val
         pos, quat, half, active = pack_obbs_for_clip(obbs, num_slots=MAX_TERRAIN_BOXES)
+        # Keep inactive parked slots strictly beneath floor_val.
+        inactive_mask = active < 0.5
+        if np.any(inactive_mask):
+            pos[inactive_mask, 2] = np.float32(parked_z)
         clip_pos[i] = pos
         clip_quat[i] = quat
         clip_half[i] = half
@@ -174,7 +187,7 @@ def generate_terrain_demo_pack(
             scene_names=np.asarray(scene_names),
             scene_families=np.asarray(scene_families),
             family_ids=family_ids,
-            floor_z=np.asarray(float(floor_z), dtype=np.float32),
+            floor_z=np.asarray(floor_val, dtype=np.float32),
         )
     tmp.replace(out_p)
 
@@ -192,7 +205,7 @@ def generate_terrain_demo_pack(
         "num_scenes": num_scenes,
         "num_slots": MAX_TERRAIN_BOXES,
         "seed": int(seed),
-        "floor_z": float(floor_z),
+        "floor_z": floor_val,
         "active_boxes_min": int(clip_active.sum(axis=1).min()),
         "active_boxes_max": int(clip_active.sum(axis=1).max()),
         "family_counts": family_counts,

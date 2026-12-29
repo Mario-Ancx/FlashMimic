@@ -1,17 +1,17 @@
 """Deterministic balanced-bisecting prototype ``core_index.json`` builder.
 
 Computes robot-agnostic 32-frame kinematic clip descriptors (for G1 29-DoF, T800 25-DoF,
-or any registered ``RobotSpec``) directly on CPU from either a global ``mmap`` sidecar or
-per-clip ``.npz`` archives, excludes optional blacklisted clips from prototype selection
-and normalization statistics, runs balanced PCA bisection to select ``K`` medoids (default
-``4,096``), and writes a corpus-bound ``core_index.json`` carrying ``manifest_sha256``,
-``eligible``, ``clip_ids``, and ``core`` so ``flashmimic-train --core-index ...
---source-core-sha256 ...`` passes fail-closed on any corpus.
+or any registered ``RobotSpec``) directly on CPU from either a verified global ``mmap``
+sidecar or verified per-clip ``.npz`` archives, applies the exact same manifest-aware
+blacklist resolver used at training time (distinguishing packed positions from source IDs
+and verifying pinned ``(position, clip_id)`` bindings fail-closed), runs balanced PCA
+bisection to select ``K`` medoids (default ``4,096``), and writes a corpus-bound
+``core_index.json`` carrying ``manifest_sha256``, ``eligible``, ``clip_ids``, ``core``,
+and optional ``blacklist_sha256``.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,94 +19,55 @@ from typing import Any
 
 import numpy as np
 
+from flashmimic.engine.motion import (
+    _read_npy_header,
+    extract_manifest_source_ids,
+    resolve_clip_blacklist,
+)
+
 from .motion_store import sha, validate_manifest
+
+_CORE_FEATURE_MMAP_KEYS: tuple[str, ...] = (
+    "joint_pos",
+    "root_pos",
+    "root_lin_vel_w",
+    "root_ang_vel_w",
+)
 
 
 def _load_blacklist_positions(
     blacklist_path: Path,
     clips: list[dict[str, Any]],
 ) -> tuple[set[int], str]:
-    """Resolve a JSON or JSONL blacklist file to 0-based manifest clip positions."""
-    raw = blacklist_path.read_bytes()
-    bl_sha = hashlib.sha256(raw).hexdigest()
-    text = raw.decode("utf-8").strip()
-    if not text:
-        return set(), bl_sha
+    """Resolve a JSON or JSONL blacklist file using the shared manifest-aware resolver."""
+    clip_names = [str(c["id"]) for c in clips]
+    src_ids = extract_manifest_source_ids(clips, path_label="<manifest>")
+    return resolve_clip_blacklist(
+        blacklist_path,
+        manifest_clip_names=clip_names,
+        manifest_source_ids=src_ids,
+        num_clips=len(clips),
+    )
 
-    id_to_pos = {str(c["id"]): i for i, c in enumerate(clips)}
-    src_to_pos = {
-        int(c["source_clip_id"]): i
-        for i, c in enumerate(clips)
-        if type(c.get("source_clip_id")) is int
-    }
-    n_clips = len(clips)
-    excluded: set[int] = set()
 
+def _extract_declared_drop_jump_ids(blacklist_path: Path) -> set[str]:
+    """Extract optional ``dropped_jump_clips[].clip_id`` names from a JSON blacklist."""
     if blacklist_path.suffix.lower() == ".jsonl":
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            row = json.loads(line)
-            if isinstance(row, int) and not isinstance(row, bool):
-                if 0 <= row < n_clips:
-                    excluded.add(int(row))
-            elif isinstance(row, dict):
-                if isinstance(row.get("id"), str) and row["id"] in id_to_pos:
-                    excluded.add(id_to_pos[row["id"]])
-                elif isinstance(row.get("clip_id"), str) and row["clip_id"] in id_to_pos:
-                    excluded.add(id_to_pos[row["clip_id"]])
-                else:
-                    for key in ("clip_idx", "idx", "index", "source_clip_id"):
-                        val = row.get(key)
-                        if type(val) is int:
-                            if val in src_to_pos:
-                                excluded.add(src_to_pos[val])
-                            elif 0 <= val < n_clips:
-                                excluded.add(val)
-                            break
-        return excluded, bl_sha
-
-    doc = json.loads(text)
-    if isinstance(doc, list):
-        for item in doc:
-            if type(item) is int and 0 <= item < n_clips:
-                excluded.add(item)
-            elif isinstance(item, str) and item in id_to_pos:
-                excluded.add(id_to_pos[item])
-        return excluded, bl_sha
-
+        return set()
+    raw = blacklist_path.read_text(encoding="utf-8").strip()
+    if not raw:
+        return set()
+    doc = json.loads(raw)
     if not isinstance(doc, dict):
-        raise ValueError(f"Unsupported blacklist JSON payload in {blacklist_path}")
-
-    # Prefer string clip_ids when present so exclusions work identically on full or subset stores.
-    matched_by_name = False
-    if isinstance(doc.get("clip_ids"), list) and doc["clip_ids"]:
-        matched_by_name = True
-        for cid in doc["clip_ids"]:
-            if isinstance(cid, str) and cid in id_to_pos:
-                excluded.add(id_to_pos[cid])
-        if isinstance(doc.get("dropped_jump_clips"), list):
-            for rec in doc["dropped_jump_clips"]:
-                if isinstance(rec, dict) and isinstance(rec.get("clip_id"), str):
-                    if rec["clip_id"] in id_to_pos:
-                        excluded.add(id_to_pos[rec["clip_id"]])
-        if excluded:
-            return excluded, bl_sha
-
-    if isinstance(doc.get("source_clip_ids"), list) and src_to_pos:
-        for sid in doc["source_clip_ids"]:
-            if type(sid) is int and sid in src_to_pos:
-                excluded.add(src_to_pos[sid])
-        if excluded:
-            return excluded, bl_sha
-
-    items = doc.get("excluded_clips", doc.get("clip_indices", doc.get("clips", [])))
-    if not matched_by_name or not excluded:
-        for val in items:
-            if type(val) is int and 0 <= val < n_clips:
-                excluded.add(val)
-    return excluded, bl_sha
+        return set()
+    drops = doc.get("dropped_jump_clips")
+    if not isinstance(drops, list):
+        return set()
+    out: set[str] = set()
+    for rec in drops:
+        if isinstance(rec, dict) and isinstance(rec.get("clip_id"), str) and rec["clip_id"]:
+            out.add(str(rec["clip_id"]))
+    return out
 
 
 def _clip_feature_row(
@@ -139,6 +100,100 @@ def _clip_feature_row(
     ).astype(np.float32)
 
 
+def _verify_mmap_for_core_features(
+    sidecar: Path,
+    manifest_path: Path,
+    manifest: dict[str, Any],
+    total_frames: int,
+    dof: int,
+) -> dict[str, Path]:
+    """Verify mmap metadata identity, source-ID binding, array headers, and SHA-256 digests."""
+    meta_path = sidecar / "metadata.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"mmap metadata.json not found: {meta_path}")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("schema") != "unilab.sonic.global_mmap_store" or meta.get("version") != 1:
+        raise ValueError(f"Unsupported mmap metadata schema/version in {meta_path}")
+    if meta.get("source_manifest", {}).get("sha256") != sha(manifest_path):
+        raise ValueError("mmap sidecar source_manifest.sha256 does not match manifest.json")
+    if (
+        "clip_count" in meta
+        and meta["clip_count"] is not None
+        and (type(meta["clip_count"]) is not int or meta["clip_count"] != len(manifest["clips"]))
+    ):
+        raise ValueError(
+            f"mmap clip_count ({meta['clip_count']!r}) != manifest clip count ({len(manifest['clips'])})"
+        )
+    if meta.get("frame_count") != int(total_frames):
+        raise ValueError(
+            f"mmap frame_count ({meta.get('frame_count')!r}) disagrees with manifest.json ({total_frames})"
+        )
+    if meta.get("effective_joint_order") != manifest["joint_order"]:
+        raise ValueError(f"mmap effective_joint_order disagrees with manifest: {meta_path}")
+    if meta.get("effective_body_order") != manifest["body_order"]:
+        raise ValueError(f"mmap effective_body_order disagrees with manifest: {meta_path}")
+
+    manifest_src_ids = extract_manifest_source_ids(manifest["clips"], path_label=str(manifest_path))
+    if "clip_source_ids" in meta:
+        if (
+            not isinstance(meta["clip_source_ids"], list)
+            or manifest_src_ids is None
+            or meta["clip_source_ids"] != manifest_src_ids
+        ):
+            raise ValueError(f"mmap clip_source_ids disagrees with manifest: {meta_path}")
+    elif manifest_src_ids is not None:
+        raise ValueError(
+            f"mmap metadata missing clip_source_ids required to match manifest source IDs: {meta_path}"
+        )
+
+    fields_meta = meta.get("fields")
+    if not isinstance(fields_meta, dict):
+        raise ValueError(f"mmap metadata missing 'fields' mapping: {meta_path}")
+
+    expected_shapes = {
+        "joint_pos": (int(total_frames), int(dof)),
+        "root_pos": (int(total_frames), 3),
+        "root_lin_vel_w": (int(total_frames), 3),
+        "root_ang_vel_w": (int(total_frames), 3),
+    }
+    verified_paths: dict[str, Path] = {}
+    for key in _CORE_FEATURE_MMAP_KEYS:
+        entry = fields_meta.get(key)
+        if not isinstance(entry, dict):
+            raise ValueError(f"mmap metadata missing field {key!r}: {meta_path}")
+        expected_rel = f"arrays/{key}.npy"
+        if entry.get("path") != expected_rel:
+            raise ValueError(
+                f"mmap array path for {key!r} must equal {expected_rel!r}, got {entry.get('path')!r}"
+            )
+        arr_path = sidecar / expected_rel
+        if not arr_path.is_file():
+            raise FileNotFoundError(f"mmap array file missing: {arr_path}")
+        exp_sha = entry.get("sha256")
+        if not isinstance(exp_sha, str) or len(exp_sha) != 64:
+            raise ValueError(f"mmap metadata missing valid sha256 for {key!r}: {meta_path}")
+        actual_sha = sha(arr_path)
+        if actual_sha != exp_sha.strip().lower():
+            raise ValueError(
+                f"mmap array SHA-256 mismatch for {key!r}: expected {exp_sha}, got {actual_sha} ({arr_path})"
+            )
+        shape, fortran_order, dtype = _read_npy_header(arr_path)
+        if (
+            shape != expected_shapes[key]
+            or dtype != np.dtype(np.float32)
+            or fortran_order
+            or entry.get("shape") != list(expected_shapes[key])
+            or entry.get("dtype") != "float32"
+            or entry.get("order") != "C"
+        ):
+            raise ValueError(
+                f"mmap array ABI mismatch for {key!r}: header=({shape}, {dtype}, F={fortran_order}), "
+                f"expected=({expected_shapes[key]}, float32, C)"
+            )
+        verified_paths[key] = arr_path
+    return verified_paths
+
+
 def extract_corpus_features(
     manifest_path: Path,
     manifest: dict[str, Any],
@@ -146,29 +201,25 @@ def extract_corpus_features(
     mmap_dir: Path | None = None,
     active_positions: np.ndarray,
 ) -> np.ndarray:
-    """Extract 32-frame kinematic summary vectors for ``active_positions`` clips."""
+    """Extract 32-frame kinematic summary vectors for ``active_positions`` verified clips."""
     clips = manifest["clips"]
     if len(active_positions) == 0:
         raise ValueError("No active clips remain after applying blacklist")
 
     if mmap_dir is not None:
         sidecar = Path(mmap_dir).resolve()
-        meta_path = sidecar / "metadata.json"
-        if not meta_path.is_file():
-            raise FileNotFoundError(f"mmap metadata.json not found: {meta_path}")
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        if meta.get("source_manifest", {}).get("sha256") != sha(manifest_path):
-            raise ValueError("mmap sidecar source_manifest.sha256 does not match manifest.json")
         lengths = np.asarray([int(c["num_frames"]) for c in clips], dtype=np.int64)
         ends = np.cumsum(lengths, dtype=np.int64)
         starts = np.r_[0, ends[:-1]]
-        if int(ends[-1]) != int(meta.get("frame_count", -1)):
-            raise ValueError("mmap frame_count disagrees with manifest.json")
+        dof = len(manifest["joint_order"])
+        verified_paths = _verify_mmap_for_core_features(
+            sidecar, manifest_path, manifest, int(ends[-1]), dof
+        )
 
-        joint_pos_mm = np.load(sidecar / "arrays/joint_pos.npy", mmap_mode="r", allow_pickle=False)
-        root_pos_mm = np.load(sidecar / "arrays/root_pos.npy", mmap_mode="r", allow_pickle=False)
-        root_lv_mm = np.load(sidecar / "arrays/root_lin_vel_w.npy", mmap_mode="r", allow_pickle=False)
-        root_av_mm = np.load(sidecar / "arrays/root_ang_vel_w.npy", mmap_mode="r", allow_pickle=False)
+        joint_pos_mm = np.load(verified_paths["joint_pos"], mmap_mode="r", allow_pickle=False)
+        root_pos_mm = np.load(verified_paths["root_pos"], mmap_mode="r", allow_pickle=False)
+        root_lv_mm = np.load(verified_paths["root_lin_vel_w"], mmap_mode="r", allow_pickle=False)
+        root_av_mm = np.load(verified_paths["root_ang_vel_w"], mmap_mode="r", allow_pickle=False)
 
         parts: list[np.ndarray] = []
         n_chunks = min(256, len(active_positions))
@@ -204,8 +255,19 @@ def extract_corpus_features(
         for pos in active_positions:
             clip = clips[int(pos)]
             clip_len = int(clip["num_frames"])
+            clip_file = store_dir / clip["path"]
+            if not clip_file.is_file():
+                raise FileNotFoundError(f"Manifest clip file missing: {clip_file}")
+            expected_sha = clip.get("sha256")
+            if isinstance(expected_sha, str) and expected_sha:
+                actual_sha = sha(clip_file)
+                if actual_sha != expected_sha.strip().lower():
+                    raise ValueError(
+                        f"Clip archive SHA-256 mismatch for {clip['id']} ({clip_file}): "
+                        f"expected {expected_sha}, got {actual_sha}"
+                    )
             f = ((clip_len - 1) * sample_grid) // 31
-            with np.load(store_dir / clip["path"], allow_pickle=False) as raw:
+            with np.load(clip_file, allow_pickle=False) as raw:
                 q = np.asarray(raw["joint_pos"][f], dtype=np.float64)
                 z = np.asarray(raw["root_pos"][f, 2], dtype=np.float64)
                 speed = np.linalg.norm(np.asarray(raw["root_lin_vel_w"][f, :2], dtype=np.float64), axis=-1)
@@ -225,7 +287,6 @@ def _bisect_group(rows: np.ndarray, x: np.ndarray, rng: np.random.Generator) -> 
     sq_norms = (delta**2).sum(axis=1)
     max_idx = int(sq_norms.argmax())
     if float(sq_norms[max_idx]) <= 1e-18:
-        # Degenerate identical-feature cluster: deterministic tie-break via seeded axis.
         order = np.argsort(rows, kind="stable")
         if len(rows) > 1:
             perm = rng.permutation(len(rows))
@@ -260,7 +321,6 @@ def select_prototypes(
     rng = np.random.default_rng(int(seed))
     groups: list[np.ndarray] = [np.arange(n, dtype=np.int64)]
 
-    # Exact full-level power-of-two bisection (matches depth=12 for 4,096 prototypes).
     while len(groups) * 2 <= target and all(len(g) >= 2 for g in groups):
         children: list[np.ndarray] = []
         for rows in groups:
@@ -269,7 +329,6 @@ def select_prototypes(
             children.append(right)
         groups = children
 
-    # Finish splitting largest leaves when target is not an exact power of two.
     while len(groups) < target:
         splittable = [i for i, g in enumerate(groups) if len(g) >= 2]
         if not splittable:
@@ -325,35 +384,56 @@ def build_core_index(
     n_total = len(clips)
     m_sha = sha(m_path)
 
-    has_src_ids = all(type(c.get("source_clip_id")) is int for c in clips)
-    eligible_ids = [int(c["source_clip_id"]) for c in clips] if has_src_ids else list(range(n_total))
-    clip_names = [str(c["id"]) for c in clips]
+    raw_src_ids = extract_manifest_source_ids(clips, path_label=str(m_path))
+    all_eligible_ids = list(raw_src_ids) if raw_src_ids is not None else list(range(n_total))
 
-    excluded_positions: set[int] = set()
-    bl_sha: str | None = None
+    # If a blacklist declares dropped_jump_clips (e.g. G1's 5 >pi jump drops) and the input
+    # manifest still contains those clips (129,785 -> 129,780), subset `eligible` cleanly so
+    # runtime B2 subsetting drops the exact same jump clips before applying the packed blacklist.
+    retained_manifest_positions = list(range(n_total))
+    bl_p: Path | None = None
     if blacklist_path is not None:
         bl_p = Path(blacklist_path).expanduser().resolve(strict=True)
-        excluded_positions, bl_sha = _load_blacklist_positions(bl_p, clips)
+        drop_jump_names = _extract_declared_drop_jump_ids(bl_p)
+        if drop_jump_names:
+            present_jumps = [i for i, c in enumerate(clips) if str(c["id"]) in drop_jump_names]
+            if present_jumps:
+                jump_set = set(present_jumps)
+                retained_manifest_positions = [i for i in range(n_total) if i not in jump_set]
 
-    active_positions = np.asarray(
-        [i for i in range(n_total) if i not in excluded_positions], dtype=np.int64
-    )
-    if len(active_positions) == 0:
+    retained_clips = [clips[i] for i in retained_manifest_positions]
+    eligible_ids = [all_eligible_ids[i] for i in retained_manifest_positions]
+    clip_names = [str(c["id"]) for c in retained_clips]
+
+    excluded_retained_positions: set[int] = set()
+    bl_sha: str | None = None
+    if bl_p is not None:
+        excluded_retained_positions, bl_sha = _load_blacklist_positions(bl_p, retained_clips)
+
+    active_retained_positions = [
+        idx for idx in range(len(retained_clips)) if idx not in excluded_retained_positions
+    ]
+    if not active_retained_positions:
         raise ValueError("Blacklist excluded every clip in the manifest; cannot build core_index")
+
+    active_manifest_positions = np.asarray(
+        [retained_manifest_positions[idx] for idx in active_retained_positions], dtype=np.int64
+    )
 
     raw_feats = extract_corpus_features(
         m_path,
         manifest,
         mmap_dir=Path(mmap_dir).expanduser().resolve(strict=True) if mmap_dir is not None else None,
-        active_positions=active_positions,
+        active_positions=active_manifest_positions,
     )
     mean = raw_feats.mean(axis=0)
     std = np.maximum(raw_feats.std(axis=0), 1e-5)
     norm_feats = ((raw_feats - mean) / std).astype(np.float32)
 
     local_proto_idx = select_prototypes(norm_feats, num_prototypes=num_prototypes, seed=seed)
-    global_proto_pos = active_positions[local_proto_idx]
-    core_ids = [int(eligible_ids[int(pos)]) for pos in global_proto_pos]
+    core_ids = [
+        int(eligible_ids[active_retained_positions[int(lp)]]) for lp in local_proto_idx
+    ]
     if len(core_ids) != len(set(core_ids)):
         raise RuntimeError("Prototype selection produced duplicate core IDs")
 
@@ -367,9 +447,9 @@ def build_core_index(
         "seed": int(seed),
         "requested_prototypes": int(num_prototypes),
         "num_prototypes": len(core_ids),
-        "total_clips": n_total,
-        "active_clips": int(len(active_positions)),
-        "excluded_clips_count": len(excluded_positions),
+        "total_clips": len(retained_clips),
+        "active_clips": int(len(active_retained_positions)),
+        "excluded_clips_count": len(excluded_retained_positions),
         "feature_dim": int(norm_feats.shape[1]),
         "nearest_z_rms_p50_p90_p99_max": percentiles,
         "eligible": eligible_ids,
@@ -392,9 +472,9 @@ def build_core_index(
         "sha256": out_sha,
         "robot": matched_spec.name,
         "manifest_sha256": m_sha,
-        "total_clips": n_total,
-        "active_clips": int(len(active_positions)),
-        "excluded_clips_count": len(excluded_positions),
+        "total_clips": len(retained_clips),
+        "active_clips": int(len(active_retained_positions)),
+        "excluded_clips_count": len(excluded_retained_positions),
         "num_prototypes": len(core_ids),
         "feature_dim": int(norm_feats.shape[1]),
         "nearest_z_rms_p50_p90_p99_max": percentiles,

@@ -229,9 +229,16 @@ def validate_core_index_file(
             "cannot substitute for corpus-bound order proof."
         )
 
+    raw_bl_sha = doc.get("blacklist_sha256")
+    doc_bl_sha: str | None = None
+    if raw_bl_sha is not None:
+        if not isinstance(raw_bl_sha, str) or not _SHA256_RE.match(raw_bl_sha.strip().lower()):
+            raise ValueError(f"source_core_index 'blacklist_sha256' has invalid SHA-256 format: {idx_path}")
+        doc_bl_sha = raw_bl_sha.strip().lower()
+
     pos = {int(src_id): idx for idx, src_id in enumerate(eligible)}
     core_positions = [pos[int(c)] for c in core]
-    return {
+    out_meta: dict[str, Any] = {
         "path": str(idx_path),
         "sha256": actual_sha,
         "eligible_order_sha256": eligible_order_sha,
@@ -239,6 +246,9 @@ def validate_core_index_file(
         "core_count": len(core),
         "core_positions": core_positions,
     }
+    if doc_bl_sha is not None:
+        out_meta["blacklist_sha256"] = doc_bl_sha
+    return out_meta
 
 
 def merge_overlay(
@@ -1150,9 +1160,17 @@ def validate_training_config(
                 fm["source_schedule_mode"] = None
                 fm["sampler"] = effective_sampler
                 if (
-                    fm.get("expected_active_clips") == 129430
-                    and fm.get("clip_blacklist_path") is None
-                    and core_sha == "4e8f77d856ec9d938d8de17ad374d9dec072cebac02ffaa5293af33c837f159c"
+                    fm.get("clip_blacklist_path") is None
+                    and (
+                        (
+                            fm.get("expected_active_clips") == 129430
+                            and core_sha == "4e8f77d856ec9d938d8de17ad374d9dec072cebac02ffaa5293af33c837f159c"
+                        )
+                        or (
+                            fm.get("expected_active_clips") == 129300
+                            and core_sha == "50241538a276624ddaa9d1f06da1d41b5bb221df98b1a62acef2d139e8be26fd"
+                        )
+                    )
                 ):
                     fm["expected_active_clips"] = None
                 for k in ("source_core_index", "source_core_sha256", "source_schedule_mode"):
@@ -1194,6 +1212,61 @@ def validate_training_config(
             if core_sha is not None:
                 fm["source_core_sha256"] = core_sha
                 motion_params["source_core_sha256"] = core_sha
+
+    # Preflight clip_blacklist_path resolution, existence, SHA-256, and core-index consistency.
+    from flashmimic.config import resolve_config_path as _resolve_cfg_path
+    from .motion import resolve_clip_blacklist as _resolve_clip_bl
+
+    bl_path_fm = fm.get("clip_blacklist_path")
+    bl_path_mp = motion_params.get("clip_blacklist_path")
+    if bl_path_fm and bl_path_mp:
+        if _resolve_cfg_path(bl_path_fm).expanduser().resolve() != _resolve_cfg_path(bl_path_mp).expanduser().resolve():
+            raise ValueError(
+                f"Conflicting clip_blacklist_path: flashmimic={bl_path_fm!r} vs motion_params={bl_path_mp!r}"
+            )
+    raw_bl_path = bl_path_mp or bl_path_fm
+    bl_sha_expected = motion_params.get("clip_blacklist_sha256") or fm.get("clip_blacklist_sha256")
+    verified_bl_sha: str | None = None
+    if raw_bl_path is not None and str(raw_bl_path).strip():
+        resolved_bl_p = _resolve_cfg_path(raw_bl_path).expanduser().resolve()
+        if bl_path_fm is not None:
+            fm["clip_blacklist_path"] = str(resolved_bl_p)
+        if bl_path_mp is not None:
+            motion_params["clip_blacklist_path"] = str(resolved_bl_p)
+        if verify_paths:
+            if not resolved_bl_p.is_file():
+                raise FileNotFoundError(f"clip_blacklist_path not found: {resolved_bl_p}")
+            _, verified_bl_sha = _resolve_clip_bl(
+                resolved_bl_p,
+                expected_sha256=bl_sha_expected,
+            )
+
+    if core_meta is not None and verify_paths:
+        core_bl_sha = core_meta.get("blacklist_sha256")
+        if core_bl_sha is not None:
+            if verified_bl_sha is None:
+                raise ValueError(
+                    f"source_core_index ({resolved_core_path}) was built with blacklist_sha256={core_bl_sha}, "
+                    "but clip_blacklist_path is not configured; bind the matching --clip-blacklist file."
+                )
+            if verified_bl_sha != core_bl_sha:
+                raise ValueError(
+                    f"Bound clip_blacklist_path SHA-256 ({verified_bl_sha}) does not match "
+                    f"source_core_index blacklist_sha256 ({core_bl_sha})."
+                )
+        exp_active_cfg = fm.get("expected_active_clips")
+        if (
+            verified_bl_sha is not None
+            and exp_active_cfg is not None
+            and not isinstance(exp_active_cfg, bool)
+            and isinstance(exp_active_cfg, int)
+            and int(core_meta["eligible_count"]) < int(exp_active_cfg)
+        ):
+            raise ValueError(
+                f"source_core_index eligible_count ({core_meta['eligible_count']}) is smaller than "
+                f"flashmimic.expected_active_clips ({exp_active_cfg}); pass --expected-active-clips 0 "
+                "for custom corpora or supply the canonical full-corpus core index."
+            )
 
     # Explicitly freeze unified default source_schedule_mode="standard" whenever prototype sampling is active.
     mode_candidates = {
@@ -1533,15 +1606,10 @@ def _extract_manifest_clip_names(manifest_path: Path | str | None) -> list[str] 
     return out
 
 
-_EXPLICIT_MANIFEST_SOURCE_ID_KEYS = ("source_clip_id", "clip_id", "source_idx")
-
-
 def _extract_manifest_clip_ids(manifest_path: Path | str | None) -> list[int] | None:
-    """Extract explicit integer source clip IDs (never ordinary row numbers like 'index' or generic 'id').
+    """Extract explicit integer source clip IDs using the shared manifest source-ID parser."""
+    from .motion import extract_manifest_source_ids
 
-    When multiple explicit source-ID keys appear on the same manifest row, all present keys
-    must agree on the exact same non-negative integer value; any contradiction fails closed.
-    """
     if manifest_path is None:
         return None
     p = Path(manifest_path)
@@ -1551,37 +1619,7 @@ def _extract_manifest_clip_ids(manifest_path: Path | str | None) -> list[int] | 
     clips = doc.get("clips") if isinstance(doc, Mapping) else None
     if not isinstance(clips, list) or not clips:
         return None
-    out: list[int] = []
-    missing_rows: list[int] = []
-    for row_idx, c in enumerate(clips):
-        if not isinstance(c, Mapping):
-            return None
-        present: dict[str, int] = {}
-        for key in _EXPLICIT_MANIFEST_SOURCE_ID_KEYS:
-            if key in c and c[key] is not None:
-                raw_val = c[key]
-                if isinstance(raw_val, bool) or not isinstance(raw_val, int) or raw_val < 0:
-                    raise ValueError(
-                        f"Manifest clip[{row_idx}].{key} must be a non-negative integer, got {raw_val!r}: {p}"
-                    )
-                present[key] = int(raw_val)
-        if not present:
-            missing_rows.append(row_idx)
-            continue
-        if len(set(present.values())) > 1:
-            raise ValueError(
-                f"Conflicting clip source IDs in manifest {p} row {row_idx}: {present}"
-            )
-        out.append(next(iter(present.values())))
-    if not out:
-        return None
-    if missing_rows:
-        raise ValueError(
-            f"Manifest {p} has partial explicit clip source IDs (missing on rows {missing_rows[:6]}...)"
-        )
-    if len(set(out)) != len(out):
-        raise ValueError(f"Manifest {p} contains duplicate explicit clip source IDs")
-    return out
+    return extract_manifest_source_ids(clips, path_label=str(p))
 
 
 def _validate_assets_before_world(resolved: ResolvedConfig, assets: AssetSpec) -> None:
@@ -1790,8 +1828,15 @@ def _validate_terrain_assets(resolved: ResolvedConfig, assets: AssetSpec, ref: A
         raise ValueError(f"assets.terrain_pack device ({c2r.device}/{tpos.device}/{tact.device}) != motion_ref device ({ref.device})")
 
 
-def _configured_exclusions(resolved: ResolvedConfig, *, corpus_clip_ids: Sequence[int] | None = None, num_clips: int | None = None) -> set[int]:
-    from .motion import load_clip_blacklist
+def _resolve_configured_exclusions(
+    resolved: ResolvedConfig,
+    *,
+    corpus_clip_ids: Sequence[int] | None = None,
+    manifest_clip_names: Sequence[str] | None = None,
+    num_clips: int | None = None,
+) -> tuple[set[int], str | None]:
+    from flashmimic.config import resolve_config_path as _resolve_cfg_path
+    from .motion import resolve_clip_blacklist
 
     cfg = resolved.raw_config
     fm, mp = cfg.get("flashmimic") or {}, cfg.get("env", {}).get("commands", {}).get("motion", {}).get("params", {})
@@ -1814,10 +1859,35 @@ def _configured_exclusions(resolved: ResolvedConfig, *, corpus_clip_ids: Sequenc
             if sid in src_map:
                 excl.add(src_map[sid])
     bl_path = mp.get("clip_blacklist_path") or fm.get("clip_blacklist_path")
+    bl_sha: str | None = None
     if bl_path:
-        excl |= load_clip_blacklist(bl_path, expected_sha256=mp.get("clip_blacklist_sha256") or fm.get("clip_blacklist_sha256"))
+        resolved_bl = _resolve_cfg_path(bl_path).expanduser().resolve()
+        bl_excl, bl_sha = resolve_clip_blacklist(
+            resolved_bl,
+            expected_sha256=mp.get("clip_blacklist_sha256") or fm.get("clip_blacklist_sha256"),
+            manifest_clip_names=manifest_clip_names,
+            manifest_source_ids=corpus_clip_ids,
+            num_clips=num_clips,
+        )
+        excl |= bl_excl
     if num_clips is not None and any(c < 0 or c >= int(num_clips) for c in excl):
         raise ValueError(f"Excluded clip indices out of range [0, {int(num_clips)})")
+    return excl, bl_sha
+
+
+def _configured_exclusions(
+    resolved: ResolvedConfig,
+    *,
+    corpus_clip_ids: Sequence[int] | None = None,
+    manifest_clip_names: Sequence[str] | None = None,
+    num_clips: int | None = None,
+) -> set[int]:
+    excl, _ = _resolve_configured_exclusions(
+        resolved,
+        corpus_clip_ids=corpus_clip_ids,
+        manifest_clip_names=manifest_clip_names,
+        num_clips=num_clips,
+    )
     return excl
 
 
@@ -1887,8 +1957,6 @@ def _build_verified_sampler(
     expected_active = (resolved.raw_config.get("flashmimic") or {}).get("expected_active_clips")
     if expected_active is not None and (isinstance(expected_active, bool) or not isinstance(expected_active, int) or expected_active <= 0):
         raise ValueError(f"flashmimic.expected_active_clips must be positive int, got {expected_active!r}")
-    excl_set = _configured_exclusions(resolved, corpus_clip_ids=corpus_clip_ids, num_clips=len(ends))
-    excl_arg = excl_set or None
     frozen_mode = resolved.schedule_config.sampler_schedule_mode or "standard"
     # Always keep manifest clip names and SHA-256 even when integer corpus_clip_ids exist so dual-evidence conflicts fail closed.
     manifest_names = _extract_manifest_clip_names(assets.motion_manifest_path)
@@ -1901,6 +1969,22 @@ def _build_verified_sampler(
         mpath = Path(assets.motion_manifest_path).expanduser()
         if mpath.is_file():
             manifest_sha256 = hashlib.sha256(mpath.read_bytes()).hexdigest()
+
+    def _enforce_core_blacklist_binding(core_meta: Mapping[str, Any] | None, bound_bl_sha: str | None) -> None:
+        if not isinstance(core_meta, Mapping):
+            return
+        req_bl_sha = core_meta.get("blacklist_sha256")
+        if req_bl_sha is not None:
+            if bound_bl_sha is None:
+                raise ValueError(
+                    f"source_core_index ({core_meta.get('path')}) requires matching clip_blacklist_path "
+                    f"with SHA-256 {req_bl_sha}, but no clip_blacklist_path was bound at runtime."
+                )
+            if bound_bl_sha != req_bl_sha:
+                raise ValueError(
+                    f"Runtime clip_blacklist_path SHA-256 ({bound_bl_sha}) disagrees with "
+                    f"source_core_index blacklist_sha256 ({req_bl_sha})."
+                )
 
     if resolved.effective_sampler == "FlatTerrainMixedSampling":
         assert assets.flat_clip_count is not None and assets.flat_total_frames is not None
@@ -1915,6 +1999,13 @@ def _build_verified_sampler(
             if manifest_names is None
             else (list(manifest_names) if len(manifest_names) == assets.flat_clip_count else list(manifest_names)[: assets.flat_clip_count])
         )
+        excl_set, bl_sha = _resolve_configured_exclusions(
+            resolved,
+            corpus_clip_ids=flat_clip_ids,
+            manifest_clip_names=flat_clip_names,
+            num_clips=len(flat_ends),
+        )
+        excl_arg = excl_set or None
         meta: dict[str, Any] | None = None
         if resolved.source_core_index is not None and not resolved.sampler_fallback:
             if not resolved.source_core_sha256:
@@ -1929,6 +2020,7 @@ def _build_verified_sampler(
                 expected_eligible_sha256=assets.expected_eligible_sha256,
                 require_order_binding=True,
             )
+            _enforce_core_blacklist_binding(meta, bl_sha)
             flat_sampler = PrototypeCriticalSampling(
                 flat_ref, flat_ends, resolved.source_core_index, resolved.num_envs,
                 core_sha256=resolved.source_core_sha256, schedule_mode=frozen_mode, excluded_clips=excl_arg,
@@ -1951,6 +2043,13 @@ def _build_verified_sampler(
             flat_sampler._verified_exclusions = frozenset(excl_set)
         _verify_sampler_instance(resolved, built, core_meta=meta, verified_exclusions=excl_set)
         return built, meta
+    excl_set, bl_sha = _resolve_configured_exclusions(
+        resolved,
+        corpus_clip_ids=corpus_clip_ids,
+        manifest_clip_names=manifest_names,
+        num_clips=len(ends),
+    )
+    excl_arg = excl_set or None
     if resolved.effective_sampler == "PrototypeCriticalSampling":
         assert resolved.source_core_index is not None
         if not resolved.source_core_sha256:
@@ -1965,6 +2064,7 @@ def _build_verified_sampler(
             expected_eligible_sha256=assets.expected_eligible_sha256,
             require_order_binding=True,
         )
+        _enforce_core_blacklist_binding(meta, bl_sha)
         built = PrototypeCriticalSampling(
             ref, ends, resolved.source_core_index, resolved.num_envs,
             core_sha256=resolved.source_core_sha256, schedule_mode=frozen_mode, excluded_clips=excl_arg,
