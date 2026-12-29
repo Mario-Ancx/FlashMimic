@@ -261,12 +261,15 @@ def _make_cli_progress_callbacks(
         }
         atomic_json(progress_path, payload)
         vram_str = f"{vram_gib:.2f}GiB" if vram_gib is not None else "n/a"
+        load_s = info.get("motion_load_s")
+        load_str = f"{float(load_s):.2f}s" if load_s is not None else "n/a"
+        integrity_mode = info.get("integrity_mode") or "header_only"
         print(
             f"[flashmimic-train] READY variant={variant} backend={backend} "
             f"version={_FLASHMIMIC_VERSION} commit={git_commit or 'none'} seed={resolved.seed} "
             f"active_clips={info.get('active_clips')} excluded_clips={info.get('excluded_clips')} "
             f"sampler={info.get('sampler')} clock={clock_mode} schedule_steps={schedule_steps} "
-            f"horizon_s={horizon_s} vram={vram_str}",
+            f"horizon_s={horizon_s} motion_load={load_str} integrity_mode={integrity_mode} vram={vram_str}",
             flush=True,
         )
 
@@ -407,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed,
                 progress_clock=args.progress_clock,
                 require_core_index=False,
-                allow_uniform_fallback=True,
+                allow_uniform_fallback=bool(args.allow_uniform_fallback),
                 verify_paths=True,
                 require_core_sha256=False,
                 require_runnable=True,

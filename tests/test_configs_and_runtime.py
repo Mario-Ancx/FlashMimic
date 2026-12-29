@@ -308,3 +308,140 @@ def test_real_config_conflicts_output_guard_and_download_weights(tmp_path: Path)
     with pytest.raises(ValueError, match="path traversal"):
         download_weights._safe_artifact_dest(tmp_path, "../escape.pt")
     assert download_weights.main(["--output-dir", str(tmp_path / "dl")]) == 0
+
+
+def test_training_runner_launches_with_core_index_without_sha_and_compact_validate_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regression: TrainingRunner starts cleanly with --core-index + --clip-blacklist and NO --source-core-sha256,
+    --validate-only omits raw core_positions, auto_fallback status is accurate, and mmap prints a 1-line summary.
+    """
+    import torch
+    from flashmimic.data.core_index import build_core_index
+    from flashmimic.engine.runner import TrainingRunner
+
+    raw_dir = tmp_path / "raw6"
+    raw_dir.mkdir()
+    for i in range(6):
+        n_frames = 35 + i * 2
+        t = np.linspace(0.0, (n_frames - 1) / 50.0, n_frames, dtype=np.float32)
+        rp = np.zeros((n_frames, 3), dtype=np.float32)
+        rp[:, 2] = 0.78
+        rq = np.tile([1.0, 0.0, 0.0, 0.0], (n_frames, 1)).astype(np.float32)
+        jp = np.zeros((n_frames, G1.dof), dtype=np.float32)
+        jp[:, 0] = 0.1 * np.sin(2.0 * np.pi * t + i)
+        np.savez(raw_dir / f"clip_{i:02d}.npz", fps=np.int32(50), root_pos=rp, root_quat=rq, joint_pos=jp)
+
+    store_dir = tmp_path / "store6"
+    mmap_dir = tmp_path / "mmap6"
+    assert cli_prepare.main(["from-joints", "--robot", "g1", "--input", str(raw_dir), "--output", str(store_dir)]) == 0
+    capsys.readouterr()
+    assert cli_prepare.main(["mmap", "--robot", "g1", "--manifest", str(store_dir / "manifest.json"), "--output", str(mmap_dir)]) == 0
+    mmap_out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert mmap_out["schema"] == "flashmimic.mmap.v1" and mmap_out["clips"] == 6
+
+    core_p = tmp_path / "core.json"
+    bl_p = tmp_path / "bl.json"
+    bl_p.write_text(json.dumps({"excluded_clips": [0], "clip_ids": ["clip_00"]}), encoding="utf-8")
+    build_core_index(store_dir / "manifest.json", core_p, mmap_dir=mmap_dir, blacklist_path=bl_p, num_prototypes=3, seed=42)
+
+    # 1. --validate-only with --core-index + --clip-blacklist and NO --source-core-sha256: compact JSON (no core_positions).
+    capsys.readouterr()
+    rc_val = train_cli.main(
+        [
+            "--config", "configs/g1_default.yaml",
+            "--motion-manifest", str(store_dir / "manifest.json"),
+            "--mmap-sidecar", str(mmap_dir),
+            "--core-index", str(core_p),
+            "--clip-blacklist", str(bl_p),
+            "--output-dir", str(tmp_path / "val_out"),
+            "--validate-only",
+        ]
+    )
+    assert rc_val == 0
+    val_doc = json.loads(capsys.readouterr().out)
+    cm = val_doc["manifest"]["core_index_meta"]
+    assert "core_positions" not in cm
+    assert cm["core_count"] == 3 and cm["eligible_count"] == 6
+    assert cm["excluded_clips"] == 1 and cm["active_clips"] == 5
+
+    # 2. Omitting --core-index without --allow-uniform-fallback reports core_index_status='auto_fallback'.
+    capsys.readouterr()
+    assert train_cli.main(["--config", "configs/g1_default.yaml", "--output-dir", str(tmp_path / "auto_fb"), "--validate-only"]) == 0
+    auto_doc = json.loads(capsys.readouterr().out)
+    assert auto_doc["manifest"]["core_index_status"] == "auto_fallback"
+
+    # 3. Actual TrainingRunner + _build_verified_sampler startup WITHOUT source_core_sha256 succeeds
+    #    (both with custom blacklist AND with bundled configs/data/g1_flat_blacklist.json)!
+    for bound_bl in (bl_p, REPO_ROOT / "configs/data/g1_flat_blacklist.json"):
+        cfg = load_config(
+            "configs/g1_default.yaml",
+            motion_manifest=store_dir / "manifest.json",
+            mmap_sidecar=mmap_dir,
+            core_index=core_p,
+            clip_blacklist=bound_bl,
+            max_iterations=4,
+            output_dir=tmp_path / "runner_out",
+        )
+        assert cfg["flashmimic"].get("source_core_sha256") is None
+        res = validate_training_config(cfg, require_runnable=True)
+        assets = AssetSpec(
+            backend="native",
+            motion_store_dir=mmap_dir,
+            motion_manifest_path=store_dir / "manifest.json",
+            use_cuda_graph=False,
+        )
+        ref, ends, clip_ids = _resolve_assets_motion(res, assets, "cpu")
+        sampler, _ = _build_verified_sampler(res, ref, ends, assets, corpus_clip_ids=clip_ids, device="cpu")
+        assert type(sampler).__name__ == "PrototypeCriticalSampling"
+
+        class _StubWorld:
+            def __init__(self, s) -> None:
+                self.sampler = s
+                self.acc_weight = torch.zeros(1)
+                self._flashmimic_motion_load_s = 0.01
+                self._flashmimic_integrity_mode = "header_only"
+            def check(self) -> None:
+                return None
+
+        class _StubAgent:
+            env_steps = 0
+            updates = 0
+            learning_starts = 0
+            learner = None
+            def advance(self, world, graph, overlap) -> None:
+                self.env_steps += 1
+                self.updates += 1
+
+        on_start, on_log = train_cli._make_cli_progress_callbacks(
+            tmp_path / "runner_out",
+            backend="direct",
+            config_arg="configs/g1_default.yaml",
+            resolved=res,
+            git_commit="testsha",
+        )
+        capsys.readouterr()
+        runner = TrainingRunner(
+            res,
+            world=_StubWorld(sampler),
+            graph=type("_G", (), {"replay": lambda self: None})(),
+            agent=_StubAgent(),
+            prefill_to_learning_starts=False,
+            on_start=on_start,
+            on_log=on_log,
+        )
+        runner.run(max_updates=1, output_dir=tmp_path / "runner_out")
+        ready_out = capsys.readouterr().out
+        assert "READY" in ready_out and "motion_load=" in ready_out and "integrity_mode=header_only" in ready_out
+
+    # 4. Explicit wrong --source-core-sha256 MUST still fail closed!
+    bad_rc = train_cli.main(
+        [
+            "--config", "configs/g1_default.yaml",
+            "--core-index", str(core_p),
+            "--source-core-sha256", "0" * 64,
+            "--output-dir", str(tmp_path / "bad_sha"),
+            "--validate-only",
+        ]
+    )
+    assert bad_rc == 2

@@ -153,7 +153,7 @@ uv run flashmimic-train \
 
 ## 4. LAFAN1 G1 Upstream Evaluation & Deployment Packs (`lafan1`)
 
-Download the public 30 Hz Unitree G1 LAFAN1 CSVs (`LAFAN1_Retargeting_Dataset` `g1/*.csv` — 40 clips totaling 264,705 30 Hz frames, 36 columns `[root_pos(3), root_quat_xyzw(4), joint_pos(29)]`), then convert onto the exact `arange(0, (N_30 - 1) / 30, 1 / 50)` grid (producing 441,120 50 Hz frames in `full-40` and 862 non-overlapping 10 s / 500-frame windows in `windows-862` sliced directly from the full 50 Hz arrays with bit-exact endpoint velocities):
+Download the public 30 Hz Unitree G1 LAFAN1 CSVs (`LAFAN1_Retargeting_Dataset` `g1/*.csv` — 40 clips totaling 264,705 30 Hz frames, 36 columns `[root_pos(3), root_quat_xyzw(4), joint_pos(29)]`), then convert onto the exact `arange(0, (N_30 - 1) / 30, 1 / 50)` grid (`--mode full-40|windows-862|both`; `--mode both` writes subdirectories `full40/` with 441,120 50 Hz frames and `windows862/` with 862 non-overlapping 10 s / 500-frame windows sliced directly from the full 50 Hz arrays with bit-exact endpoint velocities):
 
 ```bash
 # Convert upstream 30 Hz LAFAN1 G1 CSVs -> 50 Hz full-40 + windows-862 stores (+ optional mmap)
@@ -243,11 +243,10 @@ uv run flashmimic-prepare-data terrain-demo \
   --num-scenes 16 \
   --seed 42
 
-# Validate configs/g1_terrain.yaml + terrain pack on CPU (0 GPU)
+# Validate configs/g1_terrain.yaml + terrain pack on CPU (0 GPU; --terrain-pack auto-enables terrain)
 uv run flashmimic-train \
   --config configs/g1_terrain.yaml \
   --terrain-pack data/demo_terrain_pack.npz \
-  --allow-uniform-fallback \
   --output-dir runs/g1_terrain_demo \
   --validate-only
 ```
@@ -272,6 +271,6 @@ To convert upstream GRAIL USD meshes (`curb`, `slope`, `stair_p3`, `stair_p4`) i
 
 ## 7. Binding `mmap` Sidecars & Corpus Order Proofs
 
-Before opening any `memmap` or allocating tensors, `flashmimic-train` enforces fail-closed binding across `metadata.json` (`schema`, `version`, `source_manifest.sha256`, `clip_count`, `frame_count`, `clip_source_ids`, `RobotSpec` order), canonical paths (`arrays/<field>.npy`), any sidecar receipt (`trusted-receipt.json` / `verify_receipt.json`), and streaming SHA-256 digests of all 6 consumed `.npy` files.
+At startup, `flashmimic-train` performs fast O(1) structural validation on `metadata.json` (`schema`, `version`, `source_manifest.sha256`, `clip_count`, `frame_count`, `clip_source_ids`, `RobotSpec` joint/body order) and the `.npy` array headers (`arrays/<field>.npy` shape, `float32` dtype, C-contiguity) without streaming SHA-256 digests over the 45 GB `.npy` files (`integrity_mode=header_only`). Run `flashmimic-prepare-data verify` offline whenever you want full streaming SHA-256 and bitwise readback verification across all clips and `.npy` arrays.
 
-When training with `PrototypeCriticalSampling`, `flashmimic-prepare-data core-index` verifies source array/clip SHA-256 digests before computing descriptors, embeds all corpus-bound order proofs (`manifest_sha256`, integer `eligible`, string `clip_ids`, and optional `blacklist_sha256`), and enforces positional + clip-ID blacklist binding identically across clustering and training. `--core-index <path> --source-core-sha256 <sha>` plus matching `--clip-blacklist` passes fail-closed on any canonical G1 or T800 corpus without `--allow-uniform-fallback`.
+When training with `PrototypeCriticalSampling`, `flashmimic-prepare-data core-index` embeds corpus-bound order proofs (`manifest_sha256`, integer `eligible`, string `clip_ids`, and optional `blacklist_sha256`), and positional + clip-ID blacklist verification runs identically across clustering and training. Pass `--core-index <path>` (plus optional `--clip-blacklist <path>`) directly to `flashmimic-train`; `--source-core-sha256`, `--clip-blacklist-sha256`, and `--expected-active-clips` are optional opt-in checks enforced whenever explicitly supplied.

@@ -504,6 +504,20 @@ def mmap(args):
     if manifest_src_ids is not None:
         metadata["clip_source_ids"] = manifest_src_ids
     write_json(output / "metadata.json", metadata)
+    print(
+        json.dumps(
+            {
+                "schema": "flashmimic.mmap.v1",
+                "output": str(output),
+                "metadata": str(output / "metadata.json"),
+                "clips": len(manifest["clips"]),
+                "frames": count,
+                "fields": len(entries),
+                "wall_seconds": round(time.time() - started, 3),
+            }
+        ),
+        flush=True,
+    )
 
 
 def verify(args):

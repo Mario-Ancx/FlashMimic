@@ -603,7 +603,9 @@ class ResolvedConfig:
     effective_sampling_distribution: str
     sampler_fallback: bool
     fallback_reason: str | None
-    core_index_status: Literal["not_required", "verified", "unverified_path", "explicit_uniform_fallback", "missing_unverified"]
+    core_index_status: Literal[
+        "not_required", "verified", "unverified_path", "auto_fallback", "explicit_uniform_fallback", "missing_unverified"
+    ]
     require_core_sha256: bool
     source_core_index: str | None
     source_core_sha256: str | None
@@ -625,6 +627,11 @@ class ResolvedConfig:
         return self.core_index_status == "verified"
 
     def to_manifest(self) -> dict[str, Any]:
+        compact_core_meta = (
+            {k: v for k, v in self.core_index_meta.items() if k != "core_positions"}
+            if isinstance(self.core_index_meta, Mapping)
+            else None
+        )
         return {
             "robot": self.robot_spec.name,
             "dof": self.robot_spec.dof,
@@ -662,7 +669,7 @@ class ResolvedConfig:
             "core_index_status": self.core_index_status,
             "source_core_index": self.source_core_index,
             "source_core_sha256": self.source_core_sha256,
-            "core_index_meta": self.core_index_meta,
+            "core_index_meta": compact_core_meta,
             "checkpoint_selection": self.checkpoint_selection,
             "output_dir": self.output_dir,
             "schedule": self.schedule_config.to_dict(),
@@ -1126,7 +1133,9 @@ def validate_training_config(
     sampler_fallback = False
     fallback_reason: str | None = None
     effective_sampler = requested_sampler
-    core_index_status: Literal["not_required", "verified", "unverified_path", "explicit_uniform_fallback", "missing_unverified"] = "not_required"
+    core_index_status: Literal[
+        "not_required", "verified", "unverified_path", "auto_fallback", "explicit_uniform_fallback", "missing_unverified"
+    ] = "not_required"
     core_meta: dict[str, Any] | None = None
     resolved_core_path: str | None = None
 
@@ -1135,7 +1144,7 @@ def validate_training_config(
             if eff_allow_fb or require_runnable:
                 sampler_fallback = True
                 effective_sampler = "FlatTerrainMixedSampling" if terrain_enabled else "Sampling"
-                core_index_status = "explicit_uniform_fallback"
+                core_index_status = "explicit_uniform_fallback" if eff_allow_fb else "auto_fallback"
                 fallback_reason = (
                     "source_core_index is null/unset; falling back to failure-bin + "
                     "inverse-sqrt coverage Sampling (pass --core-index for prototype warmup)."
@@ -1192,6 +1201,7 @@ def validate_training_config(
     raw_bl_path = bl_path_mp or bl_path_fm
     bl_sha_expected = motion_params.get("clip_blacklist_sha256") or fm.get("clip_blacklist_sha256")
     verified_bl_sha: str | None = None
+    bl_excluded_preview: set[int] = set()
     if raw_bl_path is not None and str(raw_bl_path).strip():
         resolved_bl_p = _resolve_cfg_path(raw_bl_path).expanduser().resolve()
         if bl_path_fm is not None:
@@ -1201,12 +1211,27 @@ def validate_training_config(
         if verify_paths:
             if not resolved_bl_p.is_file():
                 raise FileNotFoundError(f"clip_blacklist_path not found: {resolved_bl_p}")
-            _, verified_bl_sha = _resolve_clip_bl(
+            m_file = motion_params.get("motion_file")
+            m_names_opt = _extract_manifest_clip_names(m_file) if isinstance(m_file, (str, Path)) else None
+            m_src_opt = _extract_manifest_clip_ids(m_file) if isinstance(m_file, (str, Path)) else None
+            bl_excluded_preview, verified_bl_sha = _resolve_clip_bl(
                 resolved_bl_p,
                 expected_sha256=bl_sha_expected,
+                manifest_clip_names=m_names_opt,
+                manifest_source_ids=m_src_opt,
+                num_clips=len(m_names_opt) if m_names_opt is not None else None,
             )
 
     if core_meta is not None and verify_paths:
+        extra_excl = motion_params.get("exclude_clip_ids")
+        if extra_excl is None:
+            extra_excl = fm.get("exclude_clip_ids")
+        n_excl_preview = len(
+            bl_excluded_preview
+            | {int(c) for c in (extra_excl or ()) if isinstance(c, int) and not isinstance(c, bool)}
+        )
+        core_meta["excluded_clips"] = n_excl_preview
+        core_meta["active_clips"] = max(0, int(core_meta["eligible_count"]) - n_excl_preview)
         core_bl_sha = core_meta.get("blacklist_sha256")
         if core_bl_sha is not None and verified_bl_sha is not None and verified_bl_sha != core_bl_sha:
             msg = (
@@ -1351,10 +1376,10 @@ def load_training_config(
     core_index: Path | str | None = None,
     seed: int | None = None,
     progress_clock: ProgressClock | None = None,
-    require_core_index: bool = True,
+    require_core_index: bool = False,
     allow_uniform_fallback: bool = False,
     verify_paths: bool = True,
-    require_core_sha256: bool = True,
+    require_core_sha256: bool = False,
     require_runnable: bool = False,
     allow_env_overrides: bool = False,
 ) -> ResolvedConfig:
@@ -2135,7 +2160,10 @@ def build_native_world_factory(assets: AssetSpec) -> Callable[[ResolvedConfig], 
 
         _validate_assets_before_world(resolved, assets)
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        t_load0 = time.perf_counter()
         ref, ends, clip_ids = _resolve_assets_motion(resolved, assets, device)
+        motion_load_s = time.perf_counter() - t_load0
+        integrity_mode = "in_memory" if (assets.motion_ref is not None and assets.motion_ends is not None) else "header_only"
         eff_assets = _resolve_terrain_pack_asset(resolved, assets, ref, ends, device)
         _validate_terrain_assets(resolved, eff_assets, ref, ends)
         sampler, core_meta = _build_verified_sampler(
@@ -2162,6 +2190,8 @@ def build_native_world_factory(assets: AssetSpec) -> Callable[[ResolvedConfig], 
             fast_env=resolved.fast_env, terrain_pack=eff_assets.terrain_pack, sampler=sampler,
             spec=resolved.robot_spec, device=device,
         )
+        world._flashmimic_motion_load_s = motion_load_s
+        world._flashmimic_integrity_mode = integrity_mode
         try:
             _verify_world_delay_before_capture(resolved, world)
             _verify_sampler_instance(resolved, getattr(world, "sampler", None), core_meta=core_meta)
@@ -2182,7 +2212,10 @@ def build_direct_world_factory(assets: AssetSpec) -> Callable[[ResolvedConfig], 
 
         _validate_assets_before_world(resolved, assets)
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        t_load0 = time.perf_counter()
         ref, ends, clip_ids = _resolve_assets_motion(resolved, assets, device)
+        motion_load_s = time.perf_counter() - t_load0
+        integrity_mode = "in_memory" if (assets.motion_ref is not None and assets.motion_ends is not None) else "header_only"
         eff_assets = _resolve_terrain_pack_asset(resolved, assets, ref, ends, device)
         _validate_terrain_assets(resolved, eff_assets, ref, ends)
         sampler, core_meta = _build_verified_sampler(
@@ -2217,6 +2250,8 @@ def build_direct_world_factory(assets: AssetSpec) -> Callable[[ResolvedConfig], 
         if cfg_fields is None or "pre_capture_check" in cfg_fields:
             cfg_kwargs["pre_capture_check"] = _pre_capture
         direct_env = ud.make_direct_env(ud.FlashMimicDirectEnvCfg(**cfg_kwargs), num_envs=resolved.num_envs, backend_type="mjwarp")
+        direct_env.world._flashmimic_motion_load_s = motion_load_s
+        direct_env.world._flashmimic_integrity_mode = integrity_mode
         try:
             _pre_capture(direct_env.world)
             if eff_assets.use_cuda_graph and hasattr(direct_env, "capture_step_graphs"):
@@ -2299,11 +2334,6 @@ class TrainingRunner:
             raise ValueError(
                 "TrainingRunner refuses to start with unverified null source_core_index; "
                 "bind core_index or pass allow_uniform_fallback=True."
-            )
-        if resolved.source_core_index is not None and not resolved.sampler_fallback and not resolved.source_core_sha256:
-            raise ValueError(
-                "TrainingRunner refuses to start without source_core_sha256 while prototype core index is active; "
-                "provide source_core_sha256 and verify on disk."
             )
         if resolved.core_index_status == "unverified_path":
             if resolved.source_core_index is None:
@@ -2498,6 +2528,8 @@ class TrainingRunner:
                     "progress_clock": self.resolved.schedule_config.progress_clock,
                     "horizon_seconds": self.resolved.schedule_config.horizon_seconds,
                     "motion_table_storage": self.resolved.motion_table_storage,
+                    "motion_load_s": getattr(world, "_flashmimic_motion_load_s", None),
+                    "integrity_mode": getattr(world, "_flashmimic_integrity_mode", "header_only"),
                 }
             )
 
