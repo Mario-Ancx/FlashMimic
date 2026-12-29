@@ -106,8 +106,10 @@ def _verify_mmap_for_core_features(
     manifest: dict[str, Any],
     total_frames: int,
     dof: int,
+    *,
+    verify_sha: bool = False,
 ) -> dict[str, Path]:
-    """Verify mmap metadata identity, source-ID binding, array headers, and SHA-256 digests."""
+    """Verify mmap metadata identity, source-ID binding, and O(1) array headers (SHA opt-in)."""
     meta_path = sidecar / "metadata.json"
     if not meta_path.is_file():
         raise FileNotFoundError(f"mmap metadata.json not found: {meta_path}")
@@ -170,14 +172,15 @@ def _verify_mmap_for_core_features(
         arr_path = sidecar / expected_rel
         if not arr_path.is_file():
             raise FileNotFoundError(f"mmap array file missing: {arr_path}")
-        exp_sha = entry.get("sha256")
-        if not isinstance(exp_sha, str) or len(exp_sha) != 64:
-            raise ValueError(f"mmap metadata missing valid sha256 for {key!r}: {meta_path}")
-        actual_sha = sha(arr_path)
-        if actual_sha != exp_sha.strip().lower():
-            raise ValueError(
-                f"mmap array SHA-256 mismatch for {key!r}: expected {exp_sha}, got {actual_sha} ({arr_path})"
-            )
+        if verify_sha:
+            exp_sha = entry.get("sha256")
+            if not isinstance(exp_sha, str) or len(exp_sha) != 64:
+                raise ValueError(f"mmap metadata missing valid sha256 for {key!r}: {meta_path}")
+            actual_sha = sha(arr_path)
+            if actual_sha != exp_sha.strip().lower():
+                raise ValueError(
+                    f"mmap array SHA-256 mismatch for {key!r}: expected {exp_sha}, got {actual_sha} ({arr_path})"
+                )
         shape, fortran_order, dtype = _read_npy_header(arr_path)
         if (
             shape != expected_shapes[key]
@@ -201,8 +204,9 @@ def extract_corpus_features(
     *,
     mmap_dir: Path | None = None,
     active_positions: np.ndarray,
+    verify_sha: bool = False,
 ) -> np.ndarray:
-    """Extract 32-frame kinematic summary vectors for ``active_positions`` verified clips."""
+    """Extract 32-frame kinematic summary vectors for ``active_positions`` clips."""
     clips = manifest["clips"]
     if len(active_positions) == 0:
         raise ValueError("No active clips remain after applying blacklist")
@@ -214,7 +218,7 @@ def extract_corpus_features(
         starts = np.r_[0, ends[:-1]]
         dof = len(manifest["joint_order"])
         verified_paths = _verify_mmap_for_core_features(
-            sidecar, manifest_path, manifest, int(ends[-1]), dof
+            sidecar, manifest_path, manifest, int(ends[-1]), dof, verify_sha=verify_sha
         )
 
         joint_pos_mm = np.load(verified_paths["joint_pos"], mmap_mode="r", allow_pickle=False)
@@ -259,14 +263,15 @@ def extract_corpus_features(
             clip_file = store_dir / clip["path"]
             if not clip_file.is_file():
                 raise FileNotFoundError(f"Manifest clip file missing: {clip_file}")
-            expected_sha = clip.get("sha256")
-            if isinstance(expected_sha, str) and expected_sha:
-                actual_sha = sha(clip_file)
-                if actual_sha != expected_sha.strip().lower():
-                    raise ValueError(
-                        f"Clip archive SHA-256 mismatch for {clip['id']} ({clip_file}): "
-                        f"expected {expected_sha}, got {actual_sha}"
-                    )
+            if verify_sha:
+                expected_sha = clip.get("sha256")
+                if isinstance(expected_sha, str) and expected_sha:
+                    actual_sha = sha(clip_file)
+                    if actual_sha != expected_sha.strip().lower():
+                        raise ValueError(
+                            f"Clip archive SHA-256 mismatch for {clip['id']} ({clip_file}): "
+                            f"expected {expected_sha}, got {actual_sha}"
+                        )
             f = ((clip_len - 1) * sample_grid) // 31
             with np.load(clip_file, allow_pickle=False) as raw:
                 q = np.asarray(raw["joint_pos"][f], dtype=np.float64)

@@ -17,8 +17,6 @@ flashmimic:
   wall_clock_minutes: 90
   updates_per_minute: 2900
   schedule_steps: 261000
-  lr_scale: 1.25
-  ema_half_life_ratio: 0.02166
   exact_reflection_equivariance: false
   disable_sensors: true
   prune_self_collision: false
@@ -70,12 +68,9 @@ flashmimic:
     air_rot_requires_airborne: true
     propagate_t3_to_clip: true
   sampler: PrototypeCriticalSampling
-  source_core_index: null  # Bind via --core-index / FLASHMIMIC_CORE_INDEX (verified against source_core_sha256)
-  source_core_sha256: 50241538a276624ddaa9d1f06da1d41b5bb221df98b1a62acef2d139e8be26fd
+  source_core_index: null  # Optional: pass --core-index (omitting falls back cleanly to Sampling)
   source_schedule_mode: hard_tail
-  clip_blacklist_path: null  # Bundled 478-clip T800 source blacklist (--clip-blacklist configs/data/t800_blacklist.json)
-  clip_blacklist_sha256: 50fbe11ecb59deca0f4c2cf5722dadbd45fc64f5f96531c092c790998c52c87f
-  expected_active_clips: 129300  # 129,778 paired clips - 478 excluded; auto-relaxed on custom corpora / uniform fallback
+  clip_blacklist_path: null  # Optional: --clip-blacklist configs/data/t800_blacklist.json
   data_root: null  # Optional local T800 motion dataset root directory
   mjwarp_nconmax: 128
   mjwarp_njmax: 768

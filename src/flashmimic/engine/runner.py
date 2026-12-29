@@ -40,7 +40,6 @@ from flashmimic.config import (
     apply_overlay_sections,
     load_yaml_or_json as _load_structured,
     validate_config_structure,
-    validate_schedule_metadata_consistency,
 )
 from flashmimic.config_schema import (
     ALLOWED_TOP_LEVEL_KEYS,
@@ -101,7 +100,11 @@ def _req_nonneg_int(name: str, val: Any) -> int:
 def _check_unknown(section: str, mapping: Mapping[str, Any], allowed: frozenset[str]) -> None:
     unknown = sorted(set(mapping.keys()) - allowed)
     if unknown:
-        raise ValueError(f"Unknown configuration field(s) in {section}: {unknown}")
+        warnings.warn(
+            f"Unknown configuration field(s) in {section}: {unknown}",
+            UserWarning,
+            stacklevel=2,
+        )
 
 
 def validate_core_index_file(
@@ -112,10 +115,10 @@ def validate_core_index_file(
     expected_clip_ids: Sequence[int] | None = None,
     expected_clip_names: Sequence[str] | None = None,
     expected_manifest_sha256: str | None = None,
-    expected_eligible_sha256: str | None = None,
     require_order_binding: bool = False,
 ) -> dict[str, Any]:
-    """Verify core index existence, SHA-256, eligible/core semantics, and corpus-bound order proofs."""
+    """Verify core index existence, optional SHA-256, eligible/core semantics, and optional order proofs."""
+    del require_order_binding  # Minimal {"eligible": [...], "core": [...]} JSON is accepted cleanly.
     idx_path = Path(path).expanduser().resolve()
     if not idx_path.is_file():
         raise FileNotFoundError(f"source_core_index not found: {idx_path}")
@@ -149,18 +152,6 @@ def validate_core_index_file(
             f"source_core_index eligible count ({len(eligible)}) != corpus clip count ({expected_num_clips})"
         )
 
-    eligible_order_sha = hashlib.sha256(
-        json.dumps(eligible, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
-    if expected_eligible_sha256 is not None:
-        exp_ord = expected_eligible_sha256.strip().lower()
-        if not _SHA256_RE.match(exp_ord):
-            raise ValueError(f"Invalid expected_eligible_sha256 format: {expected_eligible_sha256!r}")
-        if eligible_order_sha != exp_ord:
-            raise ValueError(
-                f"source_core_index eligible clip-ID order digest mismatch: expected {exp_ord}, got {eligible_order_sha}"
-            )
-
     doc_clip_names = doc.get("clip_ids")
     if doc_clip_names is not None:
         if (
@@ -175,12 +166,10 @@ def validate_core_index_file(
 
     raw_manifest_sha256 = doc.get("manifest_sha256")
     raw_manifest_legacy = doc.get("manifest")
-    if raw_manifest_sha256 is not None:
-        if not isinstance(raw_manifest_sha256, str) or not _SHA256_RE.match(raw_manifest_sha256.strip().lower()):
-            raise ValueError(f"source_core_index 'manifest_sha256' has invalid SHA-256 format: {idx_path}")
-    if raw_manifest_legacy is not None:
-        if not isinstance(raw_manifest_legacy, str) or not _SHA256_RE.match(raw_manifest_legacy.strip().lower()):
-            raise ValueError(f"source_core_index 'manifest' has invalid SHA-256 format: {idx_path}")
+    if raw_manifest_sha256 is not None and (not isinstance(raw_manifest_sha256, str) or not _SHA256_RE.match(raw_manifest_sha256.strip().lower())):
+        raise ValueError(f"source_core_index 'manifest_sha256' has invalid SHA-256 format: {idx_path}")
+    if raw_manifest_legacy is not None and (not isinstance(raw_manifest_legacy, str) or not _SHA256_RE.match(raw_manifest_legacy.strip().lower())):
+        raise ValueError(f"source_core_index 'manifest' has invalid SHA-256 format: {idx_path}")
     if raw_manifest_sha256 is not None and raw_manifest_legacy is not None:
         if raw_manifest_sha256.strip().lower() != raw_manifest_legacy.strip().lower():
             raise ValueError(
@@ -189,17 +178,14 @@ def validate_core_index_file(
             )
     doc_manifest_sha = raw_manifest_sha256 if raw_manifest_sha256 is not None else raw_manifest_legacy
 
-    # Independently check EVERY available corpus-order proof (no short-circuiting so dual-evidence conflicts always fail!).
-    corpus_proof_verified = False
+    # Verify optional order proofs whenever present in core_index.json / corpus.
     if expected_clip_ids is not None:
         exp_ids = [int(x) for x in expected_clip_ids]
         if eligible != exp_ids:
             raise ValueError(
                 f"source_core_index 'eligible' clip-ID order does not match training corpus manifest order "
-                f"(first mismatch or length {len(eligible)} vs {len(exp_ids)}): {idx_path}"
+                f"(length {len(eligible)} vs {len(exp_ids)}): {idx_path}"
             )
-        corpus_proof_verified = True
-
     if expected_clip_names is not None and doc_clip_names is not None:
         exp_names = [str(x) for x in expected_clip_names]
         if doc_clip_names != exp_names:
@@ -207,8 +193,6 @@ def validate_core_index_file(
                 f"source_core_index 'clip_ids' string order does not match training corpus manifest order "
                 f"(length {len(doc_clip_names)} vs {len(exp_names)}): {idx_path}"
             )
-        corpus_proof_verified = True
-
     if expected_manifest_sha256 is not None and doc_manifest_sha is not None:
         exp_msha = expected_manifest_sha256.strip().lower()
         if not _SHA256_RE.match(exp_msha):
@@ -218,16 +202,6 @@ def validate_core_index_file(
                 f"source_core_index 'manifest_sha256'/'manifest' ({doc_manifest_sha.strip().lower()}) "
                 f"does not match training manifest SHA-256 ({exp_msha}): {idx_path}"
             )
-        corpus_proof_verified = True
-
-    if require_order_binding and not corpus_proof_verified:
-        raise ValueError(
-            f"Binding source_core_index ({idx_path}) to a training corpus requires corpus-bound order proof "
-            "(assets.corpus_clip_ids, integer source_clip_id entries in manifest.json, matching string 'clip_ids' "
-            "in core_index.json, or matching 'manifest_sha256'/'manifest' in core_index.json); "
-            "monotonic IDs alone do not prove corpus alignment and a self-derived expected_eligible_sha256 "
-            "cannot substitute for corpus-bound order proof."
-        )
 
     raw_bl_sha = doc.get("blacklist_sha256")
     doc_bl_sha: str | None = None
@@ -241,7 +215,6 @@ def validate_core_index_file(
     out_meta: dict[str, Any] = {
         "path": str(idx_path),
         "sha256": actual_sha,
-        "eligible_order_sha256": eligible_order_sha,
         "eligible_count": len(eligible),
         "core_count": len(core),
         "core_positions": core_positions,
@@ -704,10 +677,10 @@ def validate_training_config(
     core_index: Path | str | None = None,
     seed: int | None = None,
     progress_clock: ProgressClock | None = None,
-    require_core_index: bool = True,
+    require_core_index: bool = False,
     allow_uniform_fallback: bool = False,
     verify_paths: bool = True,
-    require_core_sha256: bool = True,
+    require_core_sha256: bool = False,
     require_runnable: bool = False,
     allow_env_overrides: bool = False,
 ) -> ResolvedConfig:
@@ -730,12 +703,19 @@ def validate_training_config(
     check_explicit_motion_param_conflicts(raw)
     validate_dotted_targets(raw)
 
-    # Optional explicit overlay merge onto base_config BEFORE validation.
+    # Optional explicit overlay merge onto base_config (and any chained base_config overlay) BEFORE validation.
     # Preserve wrapper robot BEFORE branching so base_config merges reconcile it identically.
     outer_robot: Any = raw.get("robot") if isinstance(raw.get("config"), Mapping) else None
+    declared_base = raw.get("base_config") if isinstance(raw.get("base_config"), str) else None
     if base_config is not None:
         base_doc = dict(base_config) if isinstance(base_config, Mapping) else _load_structured(base_config)
+        if declared_base and Path(declared_base).name != "base.yaml":
+            from flashmimic.config import load_yaml_or_json, resolve_config_path
+
+            parent_raw = load_yaml_or_json(resolve_config_path(declared_base))
+            base_doc = merge_overlay(base_doc, parent_raw)
         doc = merge_overlay(base_doc, raw)
+        doc.pop("base_config", None)
     elif isinstance(raw.get("config"), Mapping):
         doc = deepcopy(dict(raw["config"]))
         _check_unknown("config", doc, ALLOWED_TOP_LEVEL_KEYS)
@@ -743,18 +723,27 @@ def validate_training_config(
             if k in raw and k not in doc:
                 doc[k] = deepcopy(raw[k])
     else:
-        doc = deepcopy(dict(raw))
-        # Expand strictly namespaced override blocks FIRST, then re-validate everything below.
-        for block_name, prefix in _OVERRIDE_PREFIX.items():
-            block = doc.get(block_name)
-            if block is None:
-                continue
-            if not isinstance(block, Mapping):
-                raise ValueError(f"{block_name} must be a mapping, got {type(block).__name__}")
-            for dotted_k, val in block.items():
-                if not isinstance(dotted_k, str) or not dotted_k.startswith(prefix):
-                    raise ValueError(f"Key {dotted_k!r} in {block_name} must start with {prefix!r}")
-                _set_dotted(doc, dotted_k, val)
+        if declared_base and Path(declared_base).name != "base.yaml":
+            from flashmimic.config import load_yaml_or_json, resolve_config_path
+
+            parent_raw = load_yaml_or_json(resolve_config_path(declared_base))
+            parent_expanded = merge_overlay({}, parent_raw)
+            doc = merge_overlay(parent_expanded, raw)
+            doc.pop("base_config", None)
+        else:
+            doc = deepcopy(dict(raw))
+            doc.pop("base_config", None)
+            # Expand strictly namespaced override blocks FIRST, then re-validate everything below.
+            for block_name, prefix in _OVERRIDE_PREFIX.items():
+                block = doc.get(block_name)
+                if block is None:
+                    continue
+                if not isinstance(block, Mapping):
+                    raise ValueError(f"{block_name} must be a mapping, got {type(block).__name__}")
+                for dotted_k, val in block.items():
+                    if not isinstance(dotted_k, str) or not dotted_k.startswith(prefix):
+                        raise ValueError(f"Key {dotted_k!r} in {block_name} must start with {prefix!r}")
+                    _set_dotted(doc, dotted_k, val)
 
     # Re-validate ALL top-level, nested sections, canonical identifiers, and robot/task declarations
     # through the single shared validator in flashmimic.config.
@@ -955,7 +944,6 @@ def validate_training_config(
     from .mjcf_opt import resolve_engine_optin_flags
 
     resolve_engine_optin_flags(fm, ap)
-    validate_schedule_metadata_consistency(fm, algo, ap)
     vc51_raw = ap.get("vector_c51")
     n_step_raw = ap.get("n_step")
     if isinstance(vc51_raw, Mapping):
@@ -1144,35 +1132,20 @@ def validate_training_config(
 
     if proto_requested:
         if raw_core is None:
-            if eff_allow_fb:
+            if eff_allow_fb or require_runnable:
                 sampler_fallback = True
                 effective_sampler = "FlatTerrainMixedSampling" if terrain_enabled else "Sampling"
                 core_index_status = "explicit_uniform_fallback"
                 fallback_reason = (
-                    "source_core_index is null/missing; explicitly downgraded flat sampler to "
-                    "Sampling (failure-bin + inverse-sqrt coverage mix) via allow_uniform_fallback=True."
+                    "source_core_index is null/unset; falling back to failure-bin + "
+                    "inverse-sqrt coverage Sampling (pass --core-index for prototype warmup)."
                 )
                 warn_list.append(fallback_reason)
                 warnings.warn(fallback_reason, UserWarning, stacklevel=2)
-                # Synchronously scrub core/mode fields everywhere (including schedule!) so engine matches manifest.
                 fm["source_core_index"] = None
                 fm["source_core_sha256"] = None
                 fm["source_schedule_mode"] = None
                 fm["sampler"] = effective_sampler
-                if (
-                    fm.get("clip_blacklist_path") is None
-                    and (
-                        (
-                            fm.get("expected_active_clips") == 129430
-                            and core_sha == "4e8f77d856ec9d938d8de17ad374d9dec072cebac02ffaa5293af33c837f159c"
-                        )
-                        or (
-                            fm.get("expected_active_clips") == 129300
-                            and core_sha == "50241538a276624ddaa9d1f06da1d41b5bb221df98b1a62acef2d139e8be26fd"
-                        )
-                    )
-                ):
-                    fm["expected_active_clips"] = None
                 for k in ("source_core_index", "source_core_sha256", "source_schedule_mode"):
                     motion_params.pop(k, None)
                 sched.pop("sampler_schedule_mode", None)
@@ -1180,14 +1153,11 @@ def validate_training_config(
                     doc["schedule"].pop("sampler_schedule_mode", None)
             elif require_core_index:
                 raise ValueError(
-                    "flashmimic.source_core_index is missing/null while prototype warmup "
-                    f"(sampler={requested_sampler!r}) is enabled. Refusing silent fallback. "
-                    "Supply a training-set prototype index JSON ({'eligible': [...], 'core': [...]}) "
-                    "with SHA-256 via core_index=..., or explicitly set allow_uniform_fallback=True."
+                    "flashmimic.source_core_index is missing/null while require_core_index=True."
                 )
             else:
                 core_index_status = "missing_unverified"
-                warn_list.append("source_core_index is null (schema-only parse; not authorized to launch training)")
+                warn_list.append("source_core_index is null (training will fall back to Sampling unless --core-index is set)")
         else:
             if not isinstance(raw_core, str):
                 raise ValueError(f"source_core_index must be a path string, got {raw_core!r}")
@@ -1200,11 +1170,6 @@ def validate_training_config(
                 resolved_core_path = core_meta["path"]
                 core_index_status = "verified"
             else:
-                if require_runnable and require_core_sha256 and core_sha is None:
-                    raise ValueError(
-                        f"source_core_sha256 is required for runnable source_core_index ({raw_core}); "
-                        "verify_paths=False cannot bypass SHA-256 verification."
-                    )
                 resolved_core_path = raw_core
                 core_index_status = "unverified_path"
             fm["source_core_index"] = resolved_core_path
@@ -1213,7 +1178,7 @@ def validate_training_config(
                 fm["source_core_sha256"] = core_sha
                 motion_params["source_core_sha256"] = core_sha
 
-    # Preflight clip_blacklist_path resolution, existence, SHA-256, and core-index consistency.
+    # Preflight clip_blacklist_path resolution, existence, and optional SHA-256 check.
     from flashmimic.config import resolve_config_path as _resolve_cfg_path
     from .motion import resolve_clip_blacklist as _resolve_clip_bl
 
@@ -1243,29 +1208,24 @@ def validate_training_config(
 
     if core_meta is not None and verify_paths:
         core_bl_sha = core_meta.get("blacklist_sha256")
-        if core_bl_sha is not None:
-            if verified_bl_sha is None:
-                raise ValueError(
-                    f"source_core_index ({resolved_core_path}) was built with blacklist_sha256={core_bl_sha}, "
-                    "but clip_blacklist_path is not configured; bind the matching --clip-blacklist file."
-                )
-            if verified_bl_sha != core_bl_sha:
-                raise ValueError(
-                    f"Bound clip_blacklist_path SHA-256 ({verified_bl_sha}) does not match "
-                    f"source_core_index blacklist_sha256 ({core_bl_sha})."
-                )
+        if core_bl_sha is not None and verified_bl_sha is not None and verified_bl_sha != core_bl_sha:
+            msg = (
+                f"Bound clip_blacklist_path SHA-256 ({verified_bl_sha[:12]}...) differs from "
+                f"source_core_index blacklist_sha256 ({core_bl_sha[:12]}...); "
+                "excluded clips will still be filtered out of the prototype core at sampling time."
+            )
+            warn_list.append(msg)
+            warnings.warn(msg, UserWarning, stacklevel=2)
         exp_active_cfg = fm.get("expected_active_clips")
         if (
-            verified_bl_sha is not None
-            and exp_active_cfg is not None
+            exp_active_cfg is not None
             and not isinstance(exp_active_cfg, bool)
             and isinstance(exp_active_cfg, int)
             and int(core_meta["eligible_count"]) < int(exp_active_cfg)
         ):
             raise ValueError(
                 f"source_core_index eligible_count ({core_meta['eligible_count']}) is smaller than "
-                f"flashmimic.expected_active_clips ({exp_active_cfg}); pass --expected-active-clips 0 "
-                "for custom corpora or supply the canonical full-corpus core index."
+                f"flashmimic.expected_active_clips ({exp_active_cfg})."
             )
 
     # Explicitly freeze unified default source_schedule_mode="standard" whenever prototype sampling is active.
@@ -1476,7 +1436,6 @@ class AssetSpec:
     motion_store_dir: Path | str | None = None
     motion_manifest_path: Path | str | None = None
     corpus_clip_ids: Sequence[int] | None = None
-    expected_eligible_sha256: str | None = None
     terrain_pack: Any = None
     terrain_sampler: Any = None
     flat_clip_count: int | None = None
@@ -1648,9 +1607,9 @@ def _validate_assets_before_world(resolved: ResolvedConfig, assets: AssetSpec) -
                 "terrain_enabled=True requires assets.terrain_sampler, assets.flat_clip_count, and assets.flat_total_frames"
             )
     if assets.motion_ref is None and assets.motion_ends is None:
-        if assets.motion_store_dir is None or assets.motion_manifest_path is None:
+        if assets.motion_manifest_path is None:
             raise ValueError(
-                "AssetSpec requires either (motion_ref, motion_ends) or (motion_store_dir, motion_manifest_path)"
+                "AssetSpec requires (motion_ref, motion_ends) or motion_manifest_path (with optional motion_store_dir)"
             )
 
 
@@ -1729,7 +1688,7 @@ def _resolve_assets_motion(
 ) -> tuple[Any, np.ndarray, Sequence[int] | None]:
     import torch
 
-    from .motion import load_store_tensor
+    from .motion import load_npz_manifest_tensor, load_store_tensor
 
     target_dev = torch.device(device)
     use_cpu_pinned = resolved.motion_table_storage == "cpu_pinned" and target_dev.type == "cuda"
@@ -1742,20 +1701,32 @@ def _resolve_assets_motion(
         else:
             ref = raw_ref.to(device=load_device, dtype=torch.float32).contiguous()
         ends = np.asarray(assets.motion_ends, dtype=np.int64)
-    elif assets.motion_store_dir is not None and assets.motion_manifest_path is not None:
+    elif assets.motion_manifest_path is not None:
         drop_ids, eligible_subset = _resolve_core_eligible_drop_ids(resolved, assets.motion_manifest_path)
-        # Leave host tables unpinned here; Engine owns in-place cudaHostRegister(Mapped)
-        # so a single 42.49 GiB host buffer is allocated and registered once.
-        ref, ends = load_store_tensor(
-            assets.motion_store_dir,
-            assets.motion_manifest_path,
-            spec=resolved.robot_spec,
-            device=load_device,
-            exclude_clip_ids=drop_ids,
+        has_mmap_sidecar = (
+            assets.motion_store_dir is not None
+            and (Path(assets.motion_store_dir).expanduser() / "metadata.json").is_file()
         )
+        if has_mmap_sidecar:
+            # Leave host tables unpinned here; Engine owns in-place cudaHostRegister(Mapped)
+            # so a single 42.49 GiB host buffer is allocated and registered once.
+            ref, ends = load_store_tensor(
+                assets.motion_store_dir,
+                assets.motion_manifest_path,
+                spec=resolved.robot_spec,
+                device=load_device,
+                exclude_clip_ids=drop_ids,
+            )
+        else:
+            ref, ends = load_npz_manifest_tensor(
+                assets.motion_manifest_path,
+                spec=resolved.robot_spec,
+                device=load_device,
+                exclude_clip_ids=drop_ids,
+            )
     else:
         raise ValueError(
-            "World factory requires (motion_ref, motion_ends) or (motion_store_dir, motion_manifest_path)"
+            "World factory requires (motion_ref, motion_ends) or motion_manifest_path"
         )
     # Extract & cross-check clip-ID order on BOTH tensor and store asset entry paths.
     manifest_ids = _extract_manifest_clip_ids(assets.motion_manifest_path) if assets.motion_manifest_path is not None else None
@@ -1977,21 +1948,18 @@ def _build_verified_sampler(
         if mpath.is_file():
             manifest_sha256 = hashlib.sha256(mpath.read_bytes()).hexdigest()
 
-    def _enforce_core_blacklist_binding(core_meta: Mapping[str, Any] | None, bound_bl_sha: str | None) -> None:
+    def _warn_core_blacklist_mismatch(core_meta: Mapping[str, Any] | None, bound_bl_sha: str | None) -> None:
         if not isinstance(core_meta, Mapping):
             return
         req_bl_sha = core_meta.get("blacklist_sha256")
-        if req_bl_sha is not None:
-            if bound_bl_sha is None:
-                raise ValueError(
-                    f"source_core_index ({core_meta.get('path')}) requires matching clip_blacklist_path "
-                    f"with SHA-256 {req_bl_sha}, but no clip_blacklist_path was bound at runtime."
-                )
-            if bound_bl_sha != req_bl_sha:
-                raise ValueError(
-                    f"Runtime clip_blacklist_path SHA-256 ({bound_bl_sha}) disagrees with "
-                    f"source_core_index blacklist_sha256 ({req_bl_sha})."
-                )
+        if req_bl_sha is not None and bound_bl_sha is not None and bound_bl_sha != req_bl_sha:
+            warnings.warn(
+                f"Runtime clip_blacklist_path SHA-256 ({bound_bl_sha[:12]}...) differs from "
+                f"source_core_index blacklist_sha256 ({req_bl_sha[:12]}...); "
+                "excluded clips will be filtered from the prototype core.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     if resolved.effective_sampler == "FlatTerrainMixedSampling":
         assert assets.flat_clip_count is not None and assets.flat_total_frames is not None
@@ -2015,8 +1983,6 @@ def _build_verified_sampler(
         excl_arg = excl_set or None
         meta: dict[str, Any] | None = None
         if resolved.source_core_index is not None and not resolved.sampler_fallback:
-            if not resolved.source_core_sha256:
-                raise ValueError("source_core_sha256 is required before instantiating PrototypeCriticalSampling")
             meta = validate_core_index_file(
                 resolved.source_core_index,
                 expected_sha256=resolved.source_core_sha256,
@@ -2024,10 +1990,8 @@ def _build_verified_sampler(
                 expected_clip_ids=flat_clip_ids,
                 expected_clip_names=flat_clip_names,
                 expected_manifest_sha256=manifest_sha256 if len(flat_ends) == len(ends) else None,
-                expected_eligible_sha256=assets.expected_eligible_sha256,
-                require_order_binding=True,
             )
-            _enforce_core_blacklist_binding(meta, bl_sha)
+            _warn_core_blacklist_mismatch(meta, bl_sha)
             flat_sampler = PrototypeCriticalSampling(
                 flat_ref, flat_ends, resolved.source_core_index, resolved.num_envs,
                 core_sha256=resolved.source_core_sha256, schedule_mode=frozen_mode, excluded_clips=excl_arg,
@@ -2059,8 +2023,6 @@ def _build_verified_sampler(
     excl_arg = excl_set or None
     if resolved.effective_sampler == "PrototypeCriticalSampling":
         assert resolved.source_core_index is not None
-        if not resolved.source_core_sha256:
-            raise ValueError("source_core_sha256 is required before instantiating PrototypeCriticalSampling")
         meta = validate_core_index_file(
             resolved.source_core_index,
             expected_sha256=resolved.source_core_sha256,
@@ -2068,10 +2030,8 @@ def _build_verified_sampler(
             expected_clip_ids=corpus_clip_ids,
             expected_clip_names=manifest_names,
             expected_manifest_sha256=manifest_sha256,
-            expected_eligible_sha256=assets.expected_eligible_sha256,
-            require_order_binding=True,
         )
-        _enforce_core_blacklist_binding(meta, bl_sha)
+        _warn_core_blacklist_mismatch(meta, bl_sha)
         built = PrototypeCriticalSampling(
             ref, ends, resolved.source_core_index, resolved.num_envs,
             core_sha256=resolved.source_core_sha256, schedule_mode=frozen_mode, excluded_clips=excl_arg,

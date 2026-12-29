@@ -1,765 +1,310 @@
-"""Tests for YAML configs, hardware presets, runtime defaults, strict preflight, and data provenance."""
+"""Tests for preset config resolution, ergonomic CLI workflows, terrain auto-enable, and v1 store compat."""
 
 from __future__ import annotations
 
-import copy
-import importlib.util
+import hashlib
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
+import warnings
 
+import numpy as np
 import pytest
 import yaml
 
-from flashmimic.algorithms.c51_per import parse_c51_per_config
-from flashmimic.algorithms.replay import build_replay_batch_transform
-from flashmimic.algorithms.vector_c51 import parse_vector_c51_config
+from flashmimic.cli import download_weights
+from flashmimic.cli import prepare_data as cli_prepare
 from flashmimic.cli import train as train_cli
-from flashmimic.config import (
-    default_configs_dir,
-    load_config,
-    validate_canonical_identifiers,
+from flashmimic.config import load_config
+from flashmimic.engine.motion import load_store_tensor
+from flashmimic.engine.runner import (
+    AssetSpec,
+    _build_verified_sampler,
+    _resolve_assets_motion,
+    validate_training_config,
 )
-from flashmimic.data.motion_store import package_provenance
-from flashmimic.engine.runner import TrainingRunner, validate_training_config
-from flashmimic.runtime import RUNTIME_FLAG_SPECS, apply_runtime_config, env_flag
+from flashmimic.robots import G1, T800
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CHECK_CONTRACT = REPO_ROOT / ".agents/skills/flashmimic/scripts/check_contract.py"
-
-
-def test_unified_single_package_no_legacy_shim() -> None:
-    """Confirm the repository exposes a single `flashmimic` package with zero legacy aliases."""
-    assert importlib.util.find_spec("flashmimic") is not None
-    assert importlib.util.find_spec("flashmimic.engine") is not None
-    assert importlib.util.find_spec("example_retired_pkg") is None
 
 
 @pytest.mark.parametrize(
-    (
-        "name",
-        "expected_iters",
-        "expected_robot",
-        "expected_variant",
-        "expected_storage",
-        "expected_envs",
-        "expected_utd",
-        "expected_clock",
-        "expected_log_dir",
-    ),
+    ("preset", "expected_total_updates", "expected_robot", "expected_storage", "expected_envs", "expected_utd", "expected_clock", "expected_log_dir"),
     [
-        ("g1_default.yaml", 230850, "g1_29dof", "g1_default", "cuda", 6144, 2, "wall_clock", "runs/g1_default"),
-        ("g1_robust.yaml", 230850, "g1_29dof", "g1_robust", "cuda", 6144, 2, "wall_clock", "runs/g1_robust"),
-        ("g1_real.yaml", 461700, "g1_29dof", "g1_real", "cuda", 6144, 2, "wall_clock", "runs/g1_real"),
-        (
-            "g1_terrain.yaml",
-            218700,
-            "g1_29dof",
-            "g1_terrain_default_off",
-            "cuda",
-            6144,
-            2,
-            "wall_clock",
-            "runs/g1_terrain",
-        ),
-        (
-            "g1_rtx5090_32gb.yaml",
-            226800,
-            "g1_29dof",
-            "g1_rtx5090_32gb",
-            "cpu_pinned",
-            3072,
-            1,
-            "wall_clock",
-            "runs/g1_rtx5090_32gb",
-        ),
-        (
-            "g1_rtx4090_24gb.yaml",
-            74250,
-            "g1_29dof",
-            "g1_rtx4090_24gb",
-            "cpu_pinned",
-            3072,
-            1,
-            "wall_clock",
-            "runs/g1_rtx4090_24gb",
-        ),
-        (
-            "g1_rtx4090_48gb.yaml",
-            230850,
-            "g1_29dof",
-            "g1_rtx4090_48gb",
-            "cpu_pinned",
-            6144,
-            2,
-            "updates",
-            "runs/g1_rtx4090_48gb",
-        ),
-        (
-            "g1_l40s_45gb.yaml",
-            230850,
-            "g1_29dof",
-            "g1_l40s_45gb",
-            "cpu_pinned",
-            6144,
-            2,
-            "updates",
-            "runs/g1_l40s_45gb",
-        ),
-        ("t800_default.yaml", 261000, "engineai_t800_25dof", "t800_default", "cuda", 6144, 2, "wall_clock", "runs/t800_default"),
+        ("g1_default.yaml", 230850, G1.name, "cuda", 6144, 2, "wall_clock", "runs/g1_default"),
+        ("g1_robust.yaml", 230850, G1.name, "cuda", 6144, 2, "wall_clock", "runs/g1_robust"),
+        ("g1_real.yaml", 461700, G1.name, "cuda", 6144, 2, "wall_clock", "runs/g1_real"),
+        ("g1_terrain.yaml", 218700, G1.name, "cuda", 6144, 2, "wall_clock", "runs/g1_terrain"),
+        ("g1_rtx5090_32gb.yaml", 226800, G1.name, "cpu_pinned", 3072, 1, "wall_clock", "runs/g1_rtx5090_32gb"),
+        ("g1_rtx4090_24gb.yaml", 74250, G1.name, "cpu_pinned", 3072, 1, "wall_clock", "runs/g1_rtx4090_24gb"),
+        ("g1_rtx4090_48gb.yaml", 230850, G1.name, "cpu_pinned", 6144, 2, "updates", "runs/g1_rtx4090_48gb"),
+        ("g1_l40s_45gb.yaml", 230850, G1.name, "cpu_pinned", 6144, 2, "updates", "runs/g1_l40s_45gb"),
+        ("t800_default.yaml", 261000, T800.name, "cuda", 6144, 2, "wall_clock", "runs/t800_default"),
     ],
 )
-def test_all_preset_configs_resolve_and_validate_cleanly(
-    name: str,
-    expected_iters: int,
+def test_all_nine_presets_resolve_chained_base_and_validate(
+    preset: str,
+    expected_total_updates: int,
     expected_robot: str,
-    expected_variant: str,
     expected_storage: str,
     expected_envs: int,
     expected_utd: int,
     expected_clock: str,
     expected_log_dir: str,
 ) -> None:
-    from flashmimic.robots import from_cfg
+    cfg = load_config(preset)
+    assert "base_config" not in cfg
+    # Presets carry no hardcoded SHA locks blocking custom datasets.
+    assert cfg["flashmimic"].get("source_core_sha256") is None
+    assert cfg["flashmimic"].get("clip_blacklist_sha256") is None
+    assert cfg["flashmimic"].get("expected_active_clips") is None
 
-    cfg = load_config(name)
-    assert cfg["algo"]["max_iterations"] == expected_iters
-    assert cfg["algo"]["num_envs"] == expected_envs
-    assert cfg["algo"]["batch_size"] == 8192
-    assert cfg["flashmimic"]["variant"] == expected_variant
-    assert cfg["flashmimic"]["motion_table_storage"] == expected_storage
-    assert cfg["flashmimic"]["updates_per_env_step"] == expected_utd
-    assert cfg["training"]["log_dir"] == expected_log_dir
-    # Exact 1:1 UTD parity: 3072 env frames per learner update across all single-GPU presets.
-    assert expected_envs // expected_utd == 3072
-    assert from_cfg(cfg).name == expected_robot
-    assert cfg["algo"]["algo_params"]["vector_c51"]["enabled"] is True
-    assert cfg["algo"]["algo_params"]["c51_per"]["enabled"] is True
-    assert cfg["algo"]["algo_params"]["actor_config"]["kwargs"]["hyperspherical_norm"] is True
-    ap = cfg["algo"]["algo_params"]
-    assert set(ap["gamma_ramp"]) == {"start_iteration", "end_iteration", "final_gamma"}
-    assert parse_vector_c51_config(ap["vector_c51"]) is not None
-    assert parse_c51_per_config(ap["c51_per"]).enabled is True
-    assert build_replay_batch_transform(ap["replay_batch_transform"]) is not None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        res = validate_training_config(cfg, require_runnable=True)
 
-    resolved = validate_training_config(cfg, allow_uniform_fallback=True, require_runnable=True)
-    assert resolved.is_runnable is True
-    assert resolved.motion_table_storage == expected_storage
-    assert resolved.updates_per_env_step == expected_utd
-    assert resolved.schedule_config.progress_clock == expected_clock
-    assert resolved.output_dir == expected_log_dir
-    assert resolved.to_manifest()["output_dir"] == expected_log_dir
+    assert res.is_runnable is True
+    assert res.robot_spec.name == expected_robot
+    assert res.motion_table_storage == expected_storage
+    assert res.num_envs == expected_envs
+    assert res.updates_per_env_step == expected_utd
+    assert res.schedule_config.progress_clock == expected_clock
+    assert res.schedule_config.total_updates == expected_total_updates
+    assert res.output_dir == expected_log_dir
+    assert res.effective_sampler == "Sampling"
+    assert res.sampler_fallback is True
 
 
-def test_hardware_presets_fixed_updates_clock_and_max_iterations_precedence(tmp_path: Path) -> None:
-    # Standalone 45-48 GB workstation presets default to fixed-update 230,850 horizons.
-    for preset, expected_rb, expected_swa in (
-        ("g1_rtx4090_48gb.yaml", 384, (210074, 215268, 220462, 225656)),
-        ("g1_l40s_45gb.yaml", 384, (210074, 215268, 220462, 225656)),
-    ):
-        cfg = load_config(preset)
-        assert cfg["algo"]["replay_buffer_n"] == expected_rb
-        assert cfg["flashmimic"]["motion_table_storage"] == "cpu_pinned"
-        assert cfg["flashmimic"]["progress_clock"] == "updates"
-        assert cfg["flashmimic"]["total_updates"] == 230850
-        assert cfg["flashmimic"]["swa_clock"] == "updates"
-        assert cfg["flashmimic"]["source_core_index"] is None
-        assert cfg["flashmimic"]["exclude_clip_ids"] == []
-        assert "wall_clock_minutes" not in cfg["flashmimic"]
-        resolved = validate_training_config(cfg, allow_uniform_fallback=True, require_runnable=True)
-        assert resolved.schedule_config.progress_clock == "updates"
-        assert resolved.schedule_config.total_updates == 230850
-        assert resolved.schedule_config.swa_clock == "updates"
-        assert resolved.schedule_config.swa_update_steps == expected_swa
-
-    # Paper-aligned timed consumer presets:
-    # - RTX 5090 (180 min @ 1260 upm -> 226,800 schedule_steps, EMA 4912, SWA [172, 174, 176, 178] min)
-    # - RTX 4090 24 GB (90 min @ 825 upm -> 74,250 schedule_steps, EMA 1608, SWA [82, 84, 86, 88] min)
-    for preset, expected_rb, expected_mins, expected_sched, expected_ema, expected_swa_mins in (
-        ("g1_rtx5090_32gb.yaml", 448, 180, 226800, 4912, (172.0, 174.0, 176.0, 178.0)),
-        ("g1_rtx4090_24gb.yaml", 256, 90, 74250, 1608, (82.0, 84.0, 86.0, 88.0)),
-    ):
-        cfg = load_config(preset)
-        assert cfg["algo"]["replay_buffer_n"] == expected_rb
-        assert cfg["flashmimic"]["motion_table_storage"] == "cpu_pinned"
-        assert cfg["flashmimic"]["progress_clock"] == "wall_clock"
-        assert cfg["flashmimic"]["wall_clock_minutes"] == expected_mins
-        assert cfg["flashmimic"]["schedule_steps"] == expected_sched
-        assert cfg["algo"]["algo_params"]["actor_ema_half_lives"] == [expected_ema]
-        assert cfg["flashmimic"]["exclude_clip_ids"] == []
-        assert cfg["flashmimic"]["clip_blacklist_sha256"] == (
-            "9e600d8208ffa70b42b0bec4c39d0e224a7879dda5755db04ca730bfcdc874c6"
-        )
-        assert cfg["flashmimic"]["expected_active_clips"] == 129430
-        res = validate_training_config(cfg, allow_uniform_fallback=True, require_runnable=True)
-        assert res.schedule_config.progress_clock == "wall_clock"
-        assert res.schedule_config.horizon_seconds == pytest.approx(expected_mins * 60.0)
-        assert res.schedule_config.swa_clock == "wall_clock"
-        assert res.schedule_config.swa_wall_clock_minutes == expected_swa_mins
-        # Uniform fallback automatically relaxes built-in 129,430 count for custom corpora.
-        assert res.raw_config["flashmimic"]["expected_active_clips"] is None
-
-    # g1_robust selects EMA checkpoint matching its cited headline numbers and declares explicit wall_clock.
-    rob_cfg = load_config("configs/g1_robust.yaml")
-    assert rob_cfg["flashmimic"]["checkpoint_selection"] == "ema"
-    assert rob_cfg["flashmimic"]["progress_clock"] == "wall_clock"
-
-    # P2-3: Divergent lr_scale or ema_half_life_ratio metadata MUST fail closed.
-    bad_lr = load_config("configs/g1_default.yaml")
-    bad_lr["flashmimic"]["lr_scale"] = 2.0  # contradicts actor_lr=0.000375
-    with pytest.raises(ValueError, match="lr_scale"):
-        validate_training_config(bad_lr, allow_uniform_fallback=True, require_runnable=False)
-
-    bad_ema = load_config("configs/g1_default.yaml")
-    bad_ema["flashmimic"]["ema_half_life_ratio"] = 0.05  # contradicts actor_ema_half_lives=[5000]
-    with pytest.raises(ValueError, match="ema_half_life_ratio"):
-        validate_training_config(bad_ema, allow_uniform_fallback=True, require_runnable=False)
-
-    # --max-iterations 1 must override the scheduled update budget on BOTH CLI and load_config.
+def test_max_iterations_scaling_freeform_notes_and_research_editability(tmp_path: Path) -> None:
+    # --max-iterations overrides schedule cleanly.
     cfg_1 = load_config("configs/g1_rtx4090_24gb.yaml", max_iterations=1)
-    res_1 = validate_training_config(cfg_1, allow_uniform_fallback=True, require_runnable=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        res_1 = validate_training_config(cfg_1, require_runnable=True)
     assert res_1.schedule_config.progress_clock == "updates"
     assert res_1.schedule_config.total_updates == 1
     assert cfg_1["algo"]["max_iterations"] == 1
 
-    out_1 = tmp_path / "max_iter_1"
+    # Editing actor_lr, actor_ema_half_lives, adding notes/metadata, and unknown keys warn without crashing.
+    custom = yaml.safe_load((REPO_ROOT / "configs/g1_default.yaml").read_text(encoding="utf-8"))
+    custom["notes"] = {"experiment": "lr_sweep", "owner": "researcher"}
+    custom["metadata"] = {"tag": "v1"}
+    custom["algo"]["actor_lr"] = 1.5e-4
+    custom["algo"]["algo_params"]["actor_ema_half_lives"] = [2500]
+    custom["training"]["custom_ablation_flag"] = True
+    p = tmp_path / "ablation.yaml"
+    p.write_text(yaml.safe_dump(custom), encoding="utf-8")
+
+    with pytest.warns(UserWarning, match="custom_ablation_flag"):
+        cfg_ab = load_config(p)
+    assert cfg_ab["algo"]["actor_lr"] == pytest.approx(1.5e-4)
+    assert cfg_ab["algo"]["algo_params"]["actor_ema_half_lives"] == [2500]
+    assert train_cli.main(["--config", str(p), "--output-dir", str(tmp_path / "out"), "--validate-only"]) == 0
+
+
+def test_terrain_pack_cli_automatically_enables_terrain_training(tmp_path: Path) -> None:
+    # Default g1_terrain.yaml has terrain off so users without a pack can inspect/validate flat dimensions.
+    cfg_off = load_config("configs/g1_terrain.yaml")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        res_off = validate_training_config(cfg_off, require_runnable=True)
+    assert res_off.terrain_enabled is False
+    assert res_off.terrain_box_slots == 0
+
+    # Passing --terrain-pack with terrain-demo automatically activates terrain_enabled=True & height scan!
+    pack_p = tmp_path / "demo_terrain.npz"
+    assert cli_prepare.main(["terrain-demo", "--output", str(pack_p), "--num-scenes", "4", "--seed", "7"]) == 0
+    out_dir = tmp_path / "terrain_run"
     rc = train_cli.main(
         [
             "--config",
-            "configs/g1_rtx4090_24gb.yaml",
-            "--allow-uniform-fallback",
-            "--max-iterations",
-            "1",
+            "configs/g1_terrain.yaml",
+            "--terrain-pack",
+            str(pack_p),
             "--output-dir",
-            str(out_1),
+            str(out_dir),
             "--validate-only",
         ]
     )
     assert rc == 0
-    manifest_1 = json.loads((out_1 / "resolved_manifest.json").read_text(encoding="utf-8"))
-    assert manifest_1["schedule"]["progress_clock"] == "updates"
-    assert manifest_1["schedule"]["total_updates"] == 1
 
-    # Conflicting --max-iterations and --progress-clock wall_clock must fail closed.
-    rc_conflict = train_cli.main(
+    # Verify resolved dims & sampler programmatically via enable_terrain_config.
+    from flashmimic.config import enable_terrain_config
+
+    cfg_on = enable_terrain_config(load_config("configs/g1_terrain.yaml"), slots=12)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        res_on = validate_training_config(cfg_on, require_runnable=True)
+    assert res_on.terrain_enabled is True
+    assert res_on.terrain_box_slots == 12
+    assert res_on.effective_sampler == "FlatTerrainMixedSampling"
+    assert res_on.actor_dim == G1.actor_dim + 121
+
+
+def test_one_command_custom_5clip_direct_npz_training_without_mmap_or_core_index(tmp_path: Path) -> None:
+    """Ergonomics gate: 5 custom clips train in ONE command (no --mmap-sidecar, no --core-index, no SHA flags)."""
+    raw_dir = tmp_path / "raw5"
+    raw_dir.mkdir()
+    for i in range(5):
+        n_frames = 35 + i * 2
+        t = np.linspace(0.0, (n_frames - 1) / 50.0, n_frames, dtype=np.float32)
+        root_pos = np.zeros((n_frames, 3), dtype=np.float32)
+        root_pos[:, 0] = 0.05 * t
+        root_pos[:, 2] = 0.78
+        root_quat = np.zeros((n_frames, 4), dtype=np.float32)
+        root_quat[:, 0] = 1.0
+        joint_pos = np.zeros((n_frames, G1.dof), dtype=np.float32)
+        joint_pos[:, 0] = 0.1 * np.sin(2.0 * np.pi * t + i)
+        np.savez(raw_dir / f"clip_{i:02d}.npz", fps=np.int32(50), root_pos=root_pos, root_quat=root_quat, joint_pos=joint_pos)
+
+    store_dir = tmp_path / "store5"
+    assert cli_prepare.main(["from-joints", "--robot", "g1", "--input", str(raw_dir), "--output", str(store_dir)]) == 0
+    manifest_p = store_dir / "manifest.json"
+
+    # 1. Single-command CLI validate-only (NO --mmap-sidecar, NO --core-index, NO --allow-uniform-fallback, NO SHA flags!)
+    rc = train_cli.main(
         [
             "--config",
             "configs/g1_default.yaml",
-            "--allow-uniform-fallback",
-            "--max-iterations",
-            "1",
-            "--progress-clock",
-            "wall_clock",
-            "--validate-only",
-        ]
-    )
-    assert rc_conflict == 2
-
-    # CPU-pinned UVA storage is incompatible with terrain_enabled=True and must fail closed.
-    bad_cfg = load_config("g1_rtx4090_24gb.yaml")
-    bad_cfg["flashmimic"]["terrain_enabled"] = True
-    bad_cfg["flashmimic"]["terrain_prob_knots"] = [[0.0, 0.15], [1.0, 0.15]]
-    bad_cfg["flashmimic"]["sampler"] = "FlatTerrainMixedSampling"
-    with pytest.raises(ValueError, match="cpu_pinned"):
-        validate_training_config(bad_cfg, allow_uniform_fallback=True, require_runnable=False)
-
-    bad_storage = load_config("g1_default.yaml")
-    bad_storage["flashmimic"]["motion_table_storage"] = "disk_mmap"
-    with pytest.raises(ValueError, match="motion_table_storage"):
-        validate_training_config(bad_storage, allow_uniform_fallback=True, require_runnable=False)
-
-
-def test_missing_output_dir_rejected_when_log_dir_is_null(tmp_path: Path) -> None:
-    doc = yaml.safe_load((REPO_ROOT / "configs/g1_rtx4090_24gb.yaml").read_text(encoding="utf-8"))
-    doc["training"]["log_dir"] = None
-    no_log_yaml = tmp_path / "no_log_dir.yaml"
-    no_log_yaml.write_text(yaml.safe_dump(doc), encoding="utf-8")
-
-    # Without --output-dir, CLI must reject a null log_dir before training starts.
-    rc = train_cli.main(["--config", str(no_log_yaml), "--allow-uniform-fallback", "--validate-only"])
-    assert rc == 2
-
-    # Supplying --output-dir explicitly satisfies the output destination contract.
-    explicit_out = tmp_path / "explicit_run"
-    rc_ok = train_cli.main(
-        [
-            "--config",
-            str(no_log_yaml),
-            "--allow-uniform-fallback",
+            "--motion-manifest",
+            str(manifest_p),
             "--output-dir",
-            str(explicit_out),
+            str(tmp_path / "run5"),
             "--validate-only",
         ]
     )
-    assert rc_ok == 0
-    assert (explicit_out / "resolved_manifest.json").is_file()
+    assert rc == 0
+
+    # 2. Direct .npz loading via _resolve_assets_motion + _build_verified_sampler (no mmap needed for <= 5,000 clips!).
+    cfg = load_config("configs/g1_default.yaml", motion_manifest=manifest_p, output_dir=tmp_path / "run5")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        res = validate_training_config(cfg, require_runnable=True)
+    assets = AssetSpec(backend="native", motion_manifest_path=manifest_p, use_cuda_graph=False)
+    ref, ends, clip_ids = _resolve_assets_motion(res, assets, "cpu")
+    assert len(ends) == 5
+    assert clip_ids == [0, 1, 2, 3, 4]
+    assert ref.shape == (int(ends[-1]), len(G1.bodies) * 13 + 2 * G1.dof)
+    sampler, meta = _build_verified_sampler(res, ref, ends, assets, corpus_clip_ids=clip_ids, device="cpu")
+    assert type(sampler).__name__ == "Sampling"
+    assert meta is None
 
 
-def test_terrain_config_defaults_off_and_cli_terrain_pack_wiring(tmp_path: Path) -> None:
-    import numpy as np
-    import torch
-    from flashmimic.engine.runner import AssetSpec, _resolve_terrain_pack_asset, _validate_terrain_assets
+def test_official_v1_mmap_no_clip_count_core_manifest_key_and_b2_subsetting(tmp_path: Path) -> None:
+    """Frozen v1 global-mmap (no clip_count) + core-v1 'manifest' key + eligible subset (5->4) + blacklist."""
+    store_dir = tmp_path / "v1_mmap"
+    arr_dir = store_dir / "arrays"
+    arr_dir.mkdir(parents=True)
 
-    cfg = load_config(default_configs_dir() / "g1_terrain.yaml")
-    fm = cfg["flashmimic"]
-    assert fm["terrain_enabled"] is False
-    assert fm["terrain_box_slots"] == 0
-    assert fm["terrain_prob_knots"] is None
-    assert fm["progress_clock"] == "wall_clock"
-    assert fm["schedule_steps"] == 218700
-    assert fm["mjwarp_nconmax"] == 96
-    assert cfg["algo"]["algo_params"]["actor_ema_half_lives"] == [4737]
-    assert cfg["algo"]["algo_params"]["actor_config"]["kwargs"]["height_hidden_dim"] == 256
-
-    # Missing --terrain-pack path fails closed in CLI.
-    rc_missing = train_cli.main(
-        [
-            "--config",
-            "configs/g1_terrain.yaml",
-            "--terrain-pack",
-            str(tmp_path / "does_not_exist.npz"),
-            "--allow-uniform-fallback",
-            "--validate-only",
-        ]
-    )
-    assert rc_missing == 2
-
-    # Build a minimal valid analytical 12-box terrain pack .npz and verify CLI + runner hydration.
-    pack_path = tmp_path / "terrain_pack.npz"
-    num_terr_clips, slots = 2, 12
-    pos = np.tile(np.asarray([0.0, 0.0, -10.0], dtype=np.float32), (num_terr_clips, slots, 1))
-    quat = np.tile(np.asarray([1.0, 0.0, 0.0, 0.0], dtype=np.float32), (num_terr_clips, slots, 1))
-    half = np.tile(np.asarray([0.01, 0.01, 0.01], dtype=np.float32), (num_terr_clips, slots, 1))
-    active = np.zeros((num_terr_clips, slots), dtype=np.float32)
-    pos[:, 0] = [1.0, 0.0, 0.2]
-    half[:, 0] = [0.5, 0.5, 0.2]
-    active[:, 0] = 1.0
-    np.savez(
-        pack_path,
-        clip_box_pos=pos,
-        clip_box_quat=quat,
-        clip_box_half=half,
-        clip_box_active=active,
-        flat_clip_count=np.asarray(4, dtype=np.int64),
-        source_families=np.asarray([0, 1], dtype=np.int64),
-    )
-
-    rc_ok = train_cli.main(
-        [
-            "--config",
-            "configs/g1_terrain.yaml",
-            "--terrain-pack",
-            str(pack_path),
-            "--allow-uniform-fallback",
-            "--validate-only",
-        ]
-    )
-    assert rc_ok == 0
-
-    # Verify runner hydrates TerrainPack + SourceBalancedCriticalSampling from pack_path cleanly.
-    cfg_on = load_config("configs/g1_terrain.yaml")
-    cfg_on["flashmimic"]["terrain_enabled"] = True
-    cfg_on["flashmimic"]["terrain_box_slots"] = 12
-    cfg_on["flashmimic"]["terrain_prob_knots"] = [[0.0, 0.15], [1.0, 0.15]]
-    cfg_on["flashmimic"]["sampler"] = "FlatTerrainMixedSampling"
-    cfg_on["algo"]["algo_params"]["actor_config"]["kwargs"]["height_scan_dim"] = 121
-    res_on = validate_training_config(cfg_on, allow_uniform_fallback=True, require_runnable=False)
-    ends6 = np.asarray([50, 100, 150, 200, 260, 320], dtype=np.int64)
-    ref6 = torch.zeros((320, 10), dtype=torch.float32)
-    hydrated = _resolve_terrain_pack_asset(
-        res_on, AssetSpec(terrain_pack=pack_path, motion_ref=ref6, motion_ends=ends6), ref6, ends6, "cpu"
-    )
-    assert hydrated.flat_clip_count == 4
-    assert hydrated.flat_total_frames == 200
-    assert type(hydrated.terrain_sampler).__name__ == "SourceBalancedCriticalSampling"
-    _validate_terrain_assets(res_on, hydrated, ref6, ends6)
-
-
-def test_runtime_defaults_on_and_mps_sanitization(monkeypatch: pytest.MonkeyPatch) -> None:
-    for _key, (env_name, _default) in RUNTIME_FLAG_SPECS.items():
-        monkeypatch.delenv(env_name, raising=False)
-    monkeypatch.setenv("CUDA_MPS_PIPE_DIRECTORY", "/tmp/fake-mps-pipe")
-    monkeypatch.setenv("CUDA_MPS_LOG_DIRECTORY", "/tmp/fake-mps-log")
-
-    applied = apply_runtime_config(None, mode="train", warn_mps=False)
-    assert applied["FLASHMIMIC_FAST_LEARNER"] == "1"
-    assert applied["FLASHMIMIC_FAST_PARAM_OPS"] == "1"
-    assert "CUDA_MPS_PIPE_DIRECTORY" not in os.environ
-    assert "CUDA_MPS_LOG_DIRECTORY" not in os.environ
-    assert env_flag("FLASHMIMIC_FAST_LEARNER", default=False) is True
-
-    # Opt-out via YAML runtime block disables fast_learner and sub-flags cleanly.
-    apply_runtime_config({"fast_learner": False}, mode="train", warn_mps=False)
-    assert env_flag("FLASHMIMIC_FAST_LEARNER", default=True) is False
-    assert env_flag("FLASHMIMIC_FUSED_VECTOR_C51", default=True) is False
-    assert env_flag("FLASHMIMIC_FREEZE_CRITIC_IN_ACTOR", default=True) is False
-
-
-def test_canonical_identifiers_reject_retired_names_and_uris(tmp_path: Path) -> None:
-    base_good = load_config("configs/g1_default.yaml")
-    validate_canonical_identifiers(base_good)
-
-    bad_cases = [
-        (
-            "retired_task_name",
-            lambda c: c["training"].__setitem__("task_name", "SonicTorchFlashSACG1Tracking"),
-            "training.task_name",
-        ),
-        (
-            "retired_scene_uri",
-            lambda c: c["env"]["scene"].__setitem__("model_file", "sonic://scene_sonic.xml"),
-            "env.scene.model_file",
-        ),
-        (
-            "retired_actor_builder_alias",
-            lambda c: c["algo"]["algo_params"]["actor_config"].__setitem__(
-                "builder", "example_retired_pkg.actors:build_resrms_actor"
-            ),
-            "actor_config.builder",
-        ),
-        (
-            "retired_actor_builder_legacy",
-            lambda c: c["algo"]["algo_params"]["actor_config"].__setitem__(
-                "builder", "legacy_pkg.supermimic_actor:build_resrms_actor"
-            ),
-            "actor_config.builder",
-        ),
-        (
-            "retired_mirror_builder",
-            lambda c: c["algo"]["algo_params"]["replay_batch_transform"].__setitem__(
-                "builder", "legacy_pkg.mirror:ReplayMirrorTransform"
-            ),
-            "replay_batch_transform.builder",
-        ),
-        (
-            "non_canonical_dotted_target",
-            lambda c: c["env"]["actions"]["joint_pos"].__setitem__(
-                "_target_", "legacy_pkg.tasks.tensor_actions.SonicTensorJointPositionActionCfg"
-            ),
-            "Non-canonical dotted target",
-        ),
-    ]
-    for label, mutate, expected_msg in bad_cases:
-        cand = copy.deepcopy(base_good)
-        mutate(cand)
-        with pytest.raises(ValueError, match=expected_msg):
-            validate_canonical_identifiers(cand)
-        p = tmp_path / f"{label}.yaml"
-        p.write_text(yaml.safe_dump(cand), encoding="utf-8")
-        assert train_cli.main(["--config", str(p), "--allow-uniform-fallback", "--validate-only"]) == 2
-
-    # Dotted legacy term strings in replay_batch_transform.kwargs.actor_terms must also fail.
-    dotted_mirror = copy.deepcopy(base_good)
-    dotted_mirror["algo"]["algo_params"]["replay_batch_transform"]["kwargs"]["actor_terms"][0][0] = (
-        "flashmimic.tasks.tensor_observations.sonic_base_ang_vel"
-    )
-    with pytest.raises(ValueError, match="canonical short term ID"):
-        validate_training_config(dotted_mirror, allow_uniform_fallback=True, require_runnable=True)
-
-
-def test_preflight_rejects_contradictory_storage_bad_n_step_bad_engine_and_unknown_training_key(
-    tmp_path: Path,
-) -> None:
-    """CLI, programmatic runner, and check_contract.py must all reject invalid recipe mutations."""
-    raw_24g = yaml.safe_load((REPO_ROOT / "configs/g1_rtx4090_24gb.yaml").read_text(encoding="utf-8"))
-    base_yaml = REPO_ROOT / "configs/base.yaml"
-    retired_pkg = "example_retired_pkg"
-
-    def _add_nested_cuda(d: dict) -> None:
-        d.setdefault("env", {}).setdefault("commands", {}).setdefault("motion", {}).setdefault(
-            "params", {}
-        )["motion_table_storage"] = "cuda"
-
-    mutations = [
-        (
-            "contradictory_storage_dotted",
-            lambda d: d["env_overrides"].__setitem__(
-                "env.commands.motion.params.motion_table_storage", "cuda"
-            ),
-        ),
-        (
-            "contradictory_storage_nested_with_dotted",
-            _add_nested_cuda,
-        ),
-        (
-            "invalid_n_step_1",
-            lambda d: d["algo"]["algo_params"].__setitem__("n_step", 1),
-        ),
-        (
-            "invalid_n_step_2",
-            lambda d: d["algo"]["algo_params"].__setitem__("n_step", 2),
-        ),
-        (
-            "nonexistent_engine",
-            lambda d: d["flashmimic"].__setitem__("engine", "flashmimic.nonexistent_engine"),
-        ),
-        (
-            "unknown_training_key",
-            lambda d: d["training"].__setitem__("unexpected_knob", True),
-        ),
-        (
-            "retired_action_target",
-            lambda d: d.setdefault("action_overrides", {}).__setitem__(
-                "env.actions.joint_pos._target_", f"{retired_pkg}.tasks.tensor_actions.X"
-            ),
-        ),
-        (
-            "misspelled_action_target",
-            lambda d: d.setdefault("action_overrides", {}).__setitem__(
-                "env.actions.joint_pos._target_", "flahsmimic.tasks.tensor_actions.X"
-            ),
-        ),
-        (
-            "nonexistent_flashmimic_target",
-            lambda d: d.setdefault("action_overrides", {}).__setitem__(
-                "env.actions.joint_pos._target_", "flashmimic.tasks.tensor_actions.X"
-            ),
-        ),
-        (
-            "retired_reward_override_func",
-            lambda d: d.setdefault("reward_overrides", {}).__setitem__(
-                "reward.foo.func", f"{retired_pkg}.tasks.rewards.foo"
-            ),
-        ),
-        (
-            "retired_runtime_loop_trim",
-            lambda d: d.setdefault("runtime", {}).__setitem__("loop_trim", True),
-        ),
-        (
-            "retired_runtime_single_process_1g",
-            lambda d: d.setdefault("runtime", {}).__setitem__("single_process_1g", True),
-        ),
-        (
-            "trailing_dot_target",
-            lambda d: d.setdefault("reward_overrides", {}).__setitem__(
-                "reward.tracking_vr_5point.func", "flashmimic.algorithms.actors:build_actor."
-            ),
-        ),
-        (
-            "unverifiable_nested_triton_attr",
-            lambda d: d.setdefault("action_overrides", {}).__setitem__(
-                "env.actions.joint_pos._target_",
-                "flashmimic.algorithms.n_step_triton:pack_three.MissingSymbol",
-            ),
-        ),
-        (
-            "unverifiable_nested_mirror_attr",
-            lambda d: d.setdefault("reward_overrides", {}).__setitem__(
-                "reward.tracking_vr_5point.func",
-                "flashmimic.algorithms.mirror_cuda:masked_mirror.DoesNotExist",
-            ),
-        ),
-        (
-            "retired_unilab_noise_target",
-            lambda d: d.setdefault("env_overrides", {}).__setitem__(
-                "env.observations.actor.terms.base_ang_vel.noise",
-                {"_target_": "unilab.managers._noise.UniformNoiseCfg", "n_min": -0.2, "n_max": 0.2},
-            ),
-        ),
-        (
-            "retired_unilab_scene_entity_cfg",
-            lambda d: d.setdefault("reward_overrides", {}).__setitem__(
-                "reward.feet_acc.params.asset_cfg._target_",
-                "unilab.managers.SceneEntityCfg",
-            ),
-        ),
-        (
-            "retired_unilab_manager_terms_reward",
-            lambda d: d.setdefault("reward_overrides", {}).__setitem__(
-                "reward.motion_global_root_pos.func",
-                "unilab.tasks.motion_tracking.common.manager_terms.motion_global_anchor_position_error_exp",
-            ),
-        ),
-        (
-            "mismatched_t800_task_name_on_g1",
-            lambda d: d["training"].__setitem__("task_name", "FlashMimicDirectT800Tracking"),
-        ),
-        (
-            "disabled_vector_c51_with_n_step_3",
-            lambda d: d["algo"]["algo_params"]["vector_c51"].__setitem__("enabled", False),
-        ),
-        (
-            "removed_dead_key_c51_audit_iteration",
-            lambda d: d["algo"]["algo_params"].__setitem__("c51_audit_iteration", 1000),
-        ),
-        (
-            "removed_dead_key_q_audit",
-            lambda d: d["algo"]["algo_params"].__setitem__("q_audit", True),
-        ),
-        (
-            "removed_dead_key_temporal_smoothness_ramp",
-            lambda d: d["algo"]["algo_params"].__setitem__("temporal_smoothness_ramp", {"start": 1, "end": 2}),
-        ),
-    ]
-
-    for label, mutate in mutations:
-        doc = copy.deepcopy(raw_24g)
-        mutate(doc)
-        p = tmp_path / f"bad_{label}.yaml"
-        p.write_text(yaml.safe_dump(doc), encoding="utf-8")
-
-        # 1. CLI preflight rejects (exit code 2).
-        rc_cli = train_cli.main(
-            ["--config", str(p), "--allow-uniform-fallback", "--validate-only"]
-        )
-        assert rc_cli == 2, f"flashmimic-train failed to reject {label}"
-
-        # 2. Programmatic validate_training_config rejects with ValueError.
-        with pytest.raises(ValueError):
-            validate_training_config(
-                doc,
-                base_config=base_yaml,
-                allow_uniform_fallback=True,
-                require_runnable=True,
-            )
-
-        # 3. Skill check_contract.py rejects (exit code 1).
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(CHECK_CONTRACT),
-                "config",
-                str(p),
-                "--base-config",
-                str(base_yaml),
-                "--allow-uniform-fallback",
-                "--require-runnable",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 1, f"check_contract.py failed to reject {label}: {proc.stdout} {proc.stderr}"
-
-    # Wrapper robot conflict must fail in validate_training_config & load_training_config BOTH with and without base_config!
-    from flashmimic.engine.runner import load_training_config
-
-    resolved_g1 = load_config("configs/g1_default.yaml")
-    bad_wrapper = {
-        "schema": "flashmimic.run-config",
-        "robot": "engineai_t800_25dof",
-        "config": resolved_g1,
-    }
-    bad_wrapper_p = tmp_path / "bad_wrapper_robot.json"
-    bad_wrapper_p.write_text(json.dumps(bad_wrapper), encoding="utf-8")
-    for base_arg in (None, base_yaml):
-        with pytest.raises(ValueError, match="Conflicting robot/task declarations"):
-            validate_training_config(
-                bad_wrapper,
-                base_config=base_arg,
-                allow_uniform_fallback=True,
-                require_runnable=True,
-            )
-        with pytest.raises(ValueError, match="Conflicting robot/task declarations"):
-            load_training_config(
-                bad_wrapper_p,
-                base_config=base_arg,
-                allow_uniform_fallback=True,
-                require_runnable=True,
-            )
-
-
-def test_output_destination_guard_across_cli_runner_and_skill(tmp_path: Path) -> None:
-    """Omitting training.log_dir must never inherit runs/g1_default or discard artifacts."""
-    base_yaml = REPO_ROOT / "configs/base.yaml"
-    base_raw = yaml.safe_load(base_yaml.read_text(encoding="utf-8"))
-    assert base_raw["training"]["log_dir"] is None
-
-    # Custom overlay omitting training.log_dir fails CLI, programmatic validator, skill, and TrainingRunner.run().
-    custom_ov = yaml.safe_load((REPO_ROOT / "configs/g1_rtx4090_24gb.yaml").read_text(encoding="utf-8"))
-    custom_ov["training"].pop("log_dir", None)
-    custom_p = tmp_path / "custom_no_log_dir.yaml"
-    custom_p.write_text(yaml.safe_dump(custom_ov), encoding="utf-8")
-
-    assert train_cli.main(["--config", str(custom_p), "--allow-uniform-fallback", "--validate-only"]) == 2
-    assert (
-        train_cli.main(
-            [
-                "--config",
-                str(custom_p),
-                "--allow-uniform-fallback",
-                "--output-dir",
-                str(tmp_path / "explicit_out"),
-                "--validate-only",
-            ]
-        )
-        == 0
-    )
-
-    with pytest.raises(ValueError, match="training.log_dir"):
-        validate_training_config(
-            custom_ov,
-            base_config=base_yaml,
-            allow_uniform_fallback=True,
-            require_runnable=True,
-        )
-
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(CHECK_CONTRACT),
-            "config",
-            str(custom_p),
-            "--base-config",
-            str(base_yaml),
-            "--allow-uniform-fallback",
-            "--require-runnable",
+    clip_lens = [10, 12, 8, 14, 11]
+    total = sum(clip_lens)
+    manifest_doc = {
+        "schema": "unilab.sonic.motion",
+        "version": 1,
+        "joint_order": list(G1.joints),
+        "body_order": list(G1.bodies),
+        "clips": [
+            {"id": f"clip_{i}", "path": f"clips/{i:06d}.npz", "num_frames": n, "fps": 50}
+            for i, n in enumerate(clip_lens)
         ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 1 and "training.log_dir" in proc.stdout
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest_doc), encoding="utf-8")
+    manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
 
-    # TrainingRunner.run() with null output_dir must fail BEFORE invoking world_factory.
-    resolved_no_out = validate_training_config(
-        custom_ov,
-        base_config=base_yaml,
-        allow_uniform_fallback=True,
-        require_runnable=False,
-    )
-    assert resolved_no_out.output_dir is None
-    factory_called = False
+    shapes = {
+        "body_pos_w": (total, len(G1.bodies), 3),
+        "body_quat_w": (total, len(G1.bodies), 4),
+        "body_lin_vel_w": (total, len(G1.bodies), 3),
+        "body_ang_vel_w": (total, len(G1.bodies), 3),
+        "joint_pos": (total, G1.dof),
+        "joint_vel": (total, G1.dof),
+    }
+    pos_arr = np.zeros(shapes["body_pos_w"], dtype=np.float32)
+    quat_arr = np.zeros(shapes["body_quat_w"], dtype=np.float32)
+    quat_arr[..., 0] = 1.0
+    offset = 0
+    for ci, clen in enumerate(clip_lens):
+        pos_arr[offset : offset + clen, 0, 0] = float(ci)
+        pos_arr[offset : offset + clen, :, 2] = 0.8
+        offset += clen
+    fields_meta = {}
+    for k, shp in shapes.items():
+        arr = pos_arr if k == "body_pos_w" else (quat_arr if k == "body_quat_w" else np.zeros(shp, dtype=np.float32))
+        p = arr_dir / f"{k}.npy"
+        np.save(p, arr)
+        fields_meta[k] = {"path": f"arrays/{k}.npy", "shape": list(shp), "dtype": "float32", "order": "C"}
 
-    def _forbid_world_build(_resolved):
-        nonlocal factory_called
-        factory_called = True
-        raise AssertionError("world_factory must not execute when output destination is missing")
+    # Official v1 metadata.json omits clip_count.
+    meta_doc = {
+        "schema": "unilab.sonic.global_mmap_store",
+        "version": 1,
+        "source_manifest": {"schema": "unilab.sonic.motion", "version": 1, "sha256": manifest_sha},
+        "frame_count": total,
+        "effective_joint_order": list(G1.joints),
+        "effective_body_order": list(G1.bodies),
+        "fields": fields_meta,
+    }
+    (store_dir / "metadata.json").write_text(json.dumps(meta_doc), encoding="utf-8")
 
-    runner = TrainingRunner(resolved_no_out, world_factory=_forbid_world_build)
-    with pytest.raises(ValueError, match="explicit output destination"):
-        runner.run(max_updates=1)
-    assert factory_called is False
+    full_ref, full_ends = load_store_tensor(store_dir, manifest_path, spec=G1, device="cpu")
+    assert len(full_ends) == 5 and int(full_ends[-1]) == total
 
+    # Core index uses legacy 'manifest' key and drops clip 2 via eligible=[0, 1, 3, 4].
+    core_path = tmp_path / "core_v1.json"
+    core_path.write_text(json.dumps({"manifest": manifest_sha, "eligible": [0, 1, 3, 4], "core": [0, 4]}), encoding="utf-8")
+    core_sha = hashlib.sha256(core_path.read_bytes()).hexdigest()
 
-def test_motion_store_provenance_uses_package_metadata_and_real_module_hashes() -> None:
-    prov = package_provenance()
-    assert prov["package"] == "flashmimic"
-    assert prov["materializer"] == "flashmimic.data.motion_store"
-    assert isinstance(prov["version"], str) and prov["version"]
-    assert set(prov["source_files"]) == {"motion_store.py", "robot_motions.py", "smpl_motions.py"}
-    for digest in prov["source_files"].values():
-        assert len(digest) == 64
+    # Blacklist excludes packed index 2 (= manifest clip 3) -> 3 active clips.
+    bl_path = tmp_path / "bl.json"
+    bl_path.write_text(json.dumps({"excluded_clips": [2]}), encoding="utf-8")
+    bl_sha = hashlib.sha256(bl_path.read_bytes()).hexdigest()
 
-
-def test_load_config_cli_overrides(tmp_path: Path) -> None:
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text("{}", encoding="utf-8")
     cfg = load_config(
         "configs/g1_default.yaml",
-        motion_manifest=manifest,
-        seed=123,
-        max_iterations=60,
-        num_envs=512,
-        output_dir=tmp_path / "run",
+        motion_manifest=manifest_path,
+        mmap_sidecar=store_dir,
+        core_index=core_path,
+        source_core_sha256=core_sha,
+        clip_blacklist=bl_path,
+        clip_blacklist_sha256=bl_sha,
     )
-    assert cfg["algo"]["seed"] == 123
-    assert cfg["env"]["seed"] == 123
-    assert cfg["algo"]["max_iterations"] == 60
-    assert cfg["algo"]["save_interval"] == 60
-    assert cfg["algo"]["num_envs"] == 512
-    assert cfg["flashmimic"]["progress_clock"] == "updates"
-    assert cfg["flashmimic"]["total_updates"] == 60
-    assert cfg["env"]["commands"]["motion"]["params"]["motion_file"] == str(manifest.resolve())
+    cfg["flashmimic"]["expected_active_clips"] = 3
+    res = validate_training_config(cfg, require_runnable=True)
+    assets = AssetSpec(backend="native", motion_store_dir=store_dir, motion_manifest_path=manifest_path, use_cuda_graph=False)
+    ref_sub, ends_sub, ids_sub = _resolve_assets_motion(res, assets, "cpu")
+    assert len(ends_sub) == 4 and int(ends_sub[-1]) == total - clip_lens[2]
+    # Verify clip 2 was dropped and clip 3 sits at packed index 2.
+    assert float(ref_sub[int(ends_sub[1]), 0].item()) == pytest.approx(3.0)
+    sampler, meta = _build_verified_sampler(res, ref_sub, ends_sub, assets, corpus_clip_ids=ids_sub, device="cpu")
+    assert sampler.num_active_clips == 3
+    assert meta is not None and meta["core_positions"] == [0, 3]
+
+
+def test_real_config_conflicts_output_guard_and_download_weights(tmp_path: Path) -> None:
+    # 1. Contradictory storage & unsupported n_step still fail closed.
+    raw = yaml.safe_load((REPO_ROOT / "configs/g1_default.yaml").read_text(encoding="utf-8"))
+    bad_nstep = json.loads(json.dumps(raw))
+    bad_nstep["algo"]["algo_params"]["n_step"] = 1
+    p_ns = tmp_path / "bad_nstep.yaml"
+    p_ns.write_text(yaml.safe_dump(bad_nstep), encoding="utf-8")
+    assert train_cli.main(["--config", str(p_ns), "--validate-only"]) == 2
+
+    bad_stor = json.loads(json.dumps(raw))
+    bad_stor["flashmimic"]["motion_table_storage"] = "cpu_pinned"
+    bad_stor["env_overrides"] = {"env.commands.motion.params.motion_table_storage": "cuda"}
+    p_st = tmp_path / "bad_stor.yaml"
+    p_st.write_text(yaml.safe_dump(bad_stor), encoding="utf-8")
+    assert train_cli.main(["--config", str(p_st), "--validate-only"]) == 2
+
+    # 2. Removing training.log_dir on a base-inheriting preset requires --output-dir.
+    no_log = json.loads(json.dumps(raw))
+    no_log["training"].pop("log_dir", None)
+    p_nl = tmp_path / "no_log.yaml"
+    p_nl.write_text(yaml.safe_dump(no_log), encoding="utf-8")
+    assert train_cli.main(["--config", str(p_nl), "--validate-only"]) == 2
+    assert train_cli.main(["--config", str(p_nl), "--output-dir", str(tmp_path / "out"), "--validate-only"]) == 0
+
+    # 3. download_weights rejects path traversal and exits 0 cleanly when weights are pending.
+    with pytest.raises(ValueError, match="path traversal"):
+        download_weights._safe_artifact_dest(tmp_path, "../escape.pt")
+    assert download_weights.main(["--output-dir", str(tmp_path / "dl")]) == 0

@@ -47,11 +47,13 @@ Every clip `.npz` validated by `flashmimic-prepare-data mmap` / `verify` contain
 
 FlashMimic bundles clean, pure-ID manifests (zero motion frames) directly inside `configs/data/`:
 
-| File | Robot | Count | SHA-256 Prefix | Purpose |
+| File | Robot | Count | SHA-256 | Purpose |
 | :--- | :---: | :---: | :---: | :--- |
-| [`configs/data/g1_flat_blacklist.json`](../configs/data/g1_flat_blacklist.json) | G1 (29-DoF) | `350` excluded (`+ 5` `>pi` jump drops) | `9e600d82...` | Excludes physically infeasible / elevated / penetrating clips from the `129,780`-clip packed store (`129,430` active flat clips) |
-| [`configs/data/g1_actor_split_85_5_10.json`](../configs/data/g1_actor_split_85_5_10.json) | G1 (29-DoF) | `517` actors (`439 / 26 / 52`) | `4bd2d43c...` | Zero-leakage `85/5/10` actor split (`110,042 / 6,510 / 12,878` clips; 0 actor, clip-ID, or `_M` mirror-family overlap) |
-| [`configs/data/t800_blacklist.json`](../configs/data/t800_blacklist.json) | T800 (25-DoF) | `478` excluded | `50fbe11e...` | Excludes SMPL source-corrupted and `>30 deg/frame` root-jump clips from the `129,778`-clip T800 corpus (`129,300` active) |
+| [`configs/data/g1_flat_blacklist.json`](../configs/data/g1_flat_blacklist.json) | G1 (29-DoF) | `350` excluded (`+ 5` `>pi` jump drops) | `b86bb4ec9d72a77c451b2217922edee7208ceec179f34389a2c31a27dc72f567` | Excludes physically infeasible / elevated / penetrating clips from the `129,780`-clip packed store (`129,430` active flat clips) |
+| [`configs/data/g1_actor_split_85_5_10.json`](../configs/data/g1_actor_split_85_5_10.json) | G1 (29-DoF) | `517` actors (`439 / 26 / 52`) | `4bd2d43c95aaf03f034cb037d2895e7ca3476ac95efcae701f094cf44653adf3` | Zero-leakage `85/5/10` actor split (`110,042 / 6,510 / 12,878` clips; 0 actor, clip-ID, or `_M` mirror-family overlap) |
+| [`configs/data/t800_blacklist.json`](../configs/data/t800_blacklist.json) | T800 (25-DoF) | `478` excluded | `73607b30f506f2bc7a929da62eec353faebce773730e33fc45bebe8b8c57d6fd` | Excludes SMPL source-corrupted and `>30 deg/frame` root-jump clips from the `129,778`-clip T800 corpus (`129,300` active) |
+
+> **Canonical Reference Checksums (Optional Opt-In Verification)**: Presets under `configs/` do **not** hardcode corpus SHA-256 locks so custom datasets train out-of-the-box. When reproducing the canonical paper corpora, you may optionally pass `--clip-blacklist-sha256` (from the table above), `--expected-active-clips 129430` (G1) or `129300` (T800), and `--source-core-sha256` (`4e8f77d856ec9d938d8de17ad374d9dec072cebac02ffaa5293af33c837f159c` for the reference G1 `core-v1` index, or `50241538a276624ddaa9d1f06da1d41b5bb221df98b1a62acef2d139e8be26fd` for the reference T800 `core-v1` index).
 
 ---
 
@@ -70,17 +72,16 @@ uv run flashmimic-prepare-data build \
   --output data/g1_bones_store \
   --mmap data/g1_bones_mmap
 
-# Optional: also verify every clip SHA-256 and bitwise mmap parity
+# Optional: full offline SHA-256 + bitwise mmap parity verification (--receipt is optional)
 uv run flashmimic-prepare-data verify \
   --manifest data/g1_bones_store/manifest.json \
   --mmap data/g1_bones_mmap \
-  --robot g1 \
-  --receipt data/g1_bones_mmap/verify_receipt.json
+  --robot g1
 ```
 
 > **Building the complete 129,778-clip paired source for EngineAI T800**: pass `--for-t800` (alias for `--keep-known-jumps`) when building the paired SMPL store so the 5 G1-only jump clips are retained (all 129,778 paired clips out of the 129,785 filtered corpus) before running `retarget-t800`. Standard Python `.pkl` files load with stdlib `pickle`; install optional `joblib` only if your upstream SMPL `.pkl` files are joblib-compressed.
 >
-> If you also have a pinned `GEAR-SONIC` checkout (`--official-root` + `--asset-root` + `--selection`), `flashmimic-prepare-data build` still supports exact pinned upstream `OfficialRobotAdapter` materialization.
+> **Small Custom Datasets (`<= 5,000` clips)**: When `--mmap-sidecar` is omitted, `flashmimic-train` loads `.npz` clips directly from `--motion-manifest`, so small custom stores work without building an `mmap` sidecar first.
 
 ### 3.2 Optional: Apply Zero-Leakage 517-Actor `85/5/10` Split
 
@@ -137,15 +138,13 @@ uv run flashmimic-prepare-data core-index \
   --seed 42 \
   --output data/g1_core_index.json
 
-# Bind fail-closed in flashmimic-train (no --allow-uniform-fallback needed!)
-CORE_SHA="$(shasum -a 256 data/g1_core_index.json | awk '{print $1}')"
+# Pass --core-index directly to flashmimic-train (--source-core-sha256 is optional)
 uv run flashmimic-train \
   --config configs/g1_default.yaml \
   --motion-manifest data/g1_bones_store/manifest.json \
   --mmap-sidecar data/g1_bones_mmap \
   --clip-blacklist configs/data/g1_flat_blacklist.json \
   --core-index data/g1_core_index.json \
-  --source-core-sha256 "$CORE_SHA" \
   --output-dir runs/g1_default \
   --validate-only
 ```

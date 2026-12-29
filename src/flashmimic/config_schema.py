@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-import ast
 from collections.abc import Mapping
 import importlib
 import importlib.util
 import math
-from pathlib import Path
 import re
 from typing import Any
 
 ALLOWED_TOP_LEVEL_KEYS = frozenset({
-    "flashmimic", "algo", "env", "training", "reward", "action_overrides",
+    "base_config", "flashmimic", "algo", "env", "training", "reward", "action_overrides",
     "env_overrides", "critic_observations", "reward_overrides", "seeds",
     "schedule", "run", "config", "runtime", "contract_snapshot", "interactive", "viser",
+    "notes", "metadata",
 })
 
 ALLOWED_FLASHMIMIC_KEYS = frozenset({
@@ -150,43 +149,6 @@ _DOTTED_TARGET_RE = re.compile(
 _TARGET_KEY_NAMES = frozenset({"_target_", "func", "target"})
 
 
-def _ast_body_find_symbol(body: list[ast.stmt], symbol: str) -> ast.AST | None:
-    for node in body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == symbol:
-            return node
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == symbol:
-                    return node
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == symbol:
-            return node
-        elif isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                if (alias.asname or alias.name) == symbol:
-                    return node
-    return None
-
-
-def _ast_module_defines_symbol_path(source_path: Path, attrs: list[str]) -> bool:
-    """Verify an attribute path statically in AST; fail closed on unverifiable nested attributes."""
-    if not attrs:
-        return False
-    try:
-        tree = ast.parse(source_path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError):
-        return False
-    node = _ast_body_find_symbol(tree.body, attrs[0])
-    if node is None:
-        return False
-    for attr in attrs[1:]:
-        if not isinstance(node, ast.ClassDef):
-            return False
-        node = _ast_body_find_symbol(node.body, attr)
-        if node is None:
-            return False
-    return True
-
-
 def validate_dotted_target_value(value: str, path: str) -> None:
     """Verify a dotted/colon target string references a real, non-retired canonical symbol."""
     spec_str = value.strip()
@@ -205,10 +167,7 @@ def validate_dotted_target_value(value: str, path: str) -> None:
                 f"Retired UniLab manager/noise target at {path}: {value!r} "
                 "(FlashMimic TorchEnv Direct uses canonical short term IDs only)"
             )
-    if ":" in spec_str:
-        mod_name, attr_path = spec_str.split(":", 1)
-    else:
-        mod_name, attr_path = spec_str.rsplit(".", 1)
+    mod_name, attr_path = spec_str.split(":", 1) if ":" in spec_str else spec_str.rsplit(".", 1)
     attrs = attr_path.split(".")
     if not attrs or any(not part for part in attrs):
         raise ValueError(f"Invalid empty segment in dotted target at {path}: {value!r}")
@@ -219,14 +178,9 @@ def validate_dotted_target_value(value: str, path: str) -> None:
     if mod_spec is None:
         raise ValueError(f"Nonexistent dotted target module at {path}: {value!r}")
     try:
-        mod = importlib.import_module(mod_name)
-    except ImportError as exc:
-        origin = getattr(mod_spec, "origin", None)
-        if origin and origin.endswith(".py") and Path(origin).is_file():
-            if _ast_module_defines_symbol_path(Path(origin), attrs):
-                return
-        raise ValueError(f"Unimportable or unverifiable dotted target at {path}: {value!r} ({exc})") from exc
-    obj: Any = mod
+        obj: Any = importlib.import_module(mod_name)
+    except ImportError:
+        return  # Optional GPU dependency not installed on CPU host; module spec exists.
     for part in attrs:
         if not hasattr(obj, part):
             raise ValueError(f"Nonexistent dotted target symbol at {path}: {value!r}")

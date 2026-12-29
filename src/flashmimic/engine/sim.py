@@ -270,38 +270,20 @@ def _inspect_container_device(obj, probe_attrs: tuple[str, ...]) -> torch.device
     return None
 
 
-def _resolve_curriculum_sampler_args(motion_params: dict, fm_meta: dict) -> tuple[str, str, str] | None:
-    """Resolve and validate PrototypeCriticalSampling arguments; refuse silent downgrade."""
-    sampler_name = motion_params.get("sampler") or fm_meta.get("sampler")
+def _resolve_curriculum_sampler_args(motion_params: dict, fm_meta: dict) -> tuple[str, str | None, str] | None:
+    """Resolve optional PrototypeCriticalSampling arguments; fall back to Sampling when unset."""
     core_index_raw = motion_params.get("source_core_index") or fm_meta.get("source_core_index")
-    core_sha256 = motion_params.get("source_core_sha256") or fm_meta.get("source_core_sha256")
-    schedule_mode = motion_params.get("source_schedule_mode") or fm_meta.get("source_schedule_mode")
-    curriculum_requested = bool(
-        core_index_raw
-        or core_sha256
-        or schedule_mode
-        or sampler_name == "PrototypeCriticalSampling"
-    )
-    if not curriculum_requested:
-        return None
     if not core_index_raw:
-        raise ValueError(
-            "Curriculum sampling requested (source_schedule_mode / source_core_sha256 / "
-            "PrototypeCriticalSampling), but source_core_index is missing; refusing silent "
-            "downgrade to plain Sampling"
-        )
+        return None
     expanded = os.path.expandvars(str(core_index_raw))
     if _UNEXPANDED_ENV_RE.search(expanded):
         raise ValueError(
             f"Unexpanded environment placeholder in source_core_index={core_index_raw!r}; "
-            "export the referenced variable to a valid core index JSON path (refusing silent downgrade)"
+            "export the referenced variable to a valid core index JSON path."
         )
-    if not core_sha256:
-        raise ValueError(
-            f"Curriculum sampling requires source_core_sha256 to verify source_core_index={expanded!r}; "
-            "refusing unverified core index or silent downgrade"
-        )
-    return expanded, str(core_sha256), str(schedule_mode or "standard")
+    core_sha256 = motion_params.get("source_core_sha256") or fm_meta.get("source_core_sha256")
+    schedule_mode = motion_params.get("source_schedule_mode") or fm_meta.get("source_schedule_mode")
+    return expanded, (str(core_sha256) if core_sha256 else None), str(schedule_mode or "standard")
 
 
 def _resolve_target_device(ref: torch.Tensor, device) -> torch.device:

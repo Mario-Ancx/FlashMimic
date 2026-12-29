@@ -1,0 +1,58 @@
+cff-version: 1.2.0
+title: "FlashMimic: Fast and Precise General Humanoid Motion Tracking with Model-Free RL"
+message: "If you use FlashMimic in your research, please cite this work."
+type: software
+authors:
+  - family-names: Cao
+    given-names: Zhanxiang
+  - family-names: Wang
+    given-names: Simiao
+  - family-names: Yu
+    given-names: Mingrui
+  - family-names: Huang
+    given-names: Jiaxi
+  - family-names: Qin
+    given-names: Liangyu
+  - family-names: Li
+    given-names: Xiaofan
+  - family-names: Zhan
+    given-names: Tianyue
+  - family-names: Li
+    given-names: Haoyang
+  - family-names: Yan
+    given-names: Liyun
+  - family-names: Zhang
+    given-names: Yang
+  - family-names: Zhu
+    given-names: Keqi
+  - family-names: Chen
+    given-names: Yizhi
+  - family-names: Fu
+    given-names: Shengcheng
+  - family-names: Huang
+    given-names: Chuxuan
+  - family-names: Zhong
+    given-names: Jiangwei
+  - family-names: Sun
+    given-names: Qiao
+  - family-names: Zhang
+    given-names: Chen
+  - family-names: Cui
+    given-names: Hanqing
+  - family-names: Jia
+    given-names: Yufei
+  - family-names: Gao
+    given-names: Yue
+url: "https://flashmimic.github.io/"
+repository-code: "https://github.com/caozx1110/FlashMimic"
+license: Apache-2.0
+keywords:
+  - humanoid
+  - motion-tracking
+  - reinforcement-learning
+  - unitree-g1
+  - engineai-t800
+  - mujoco
+  - mjwarp
+  - unilab
+  - sim2real

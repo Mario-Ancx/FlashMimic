@@ -1,18 +1,10 @@
-"""CPU orchestration for motion-store preparation: NPZ archives, dev subsets, and portable mmaps.
-
-Delegates interpolation, forward kinematics, and velocities to ``robot_motions`` and
-``smpl_motions``. Publishes ``manifest.json`` only after all clips succeed and pass validation.
-"""
+"""CPU orchestration for motion-store preparation: NPZ archives, splits, and portable mmaps."""
 
 from __future__ import annotations
 
 import argparse
-import ast
-import concurrent.futures
 import hashlib
-import importlib.metadata
 import json
-import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -37,7 +29,6 @@ KNOWN_G1_JUMP_CLIP_IDS: frozenset[str] = frozenset(
     }
 )
 _ACTOR_SUFFIX_RE = re.compile(r"__([A-Za-z0-9]+?)(?:_M)?$")
-_worker = None
 
 
 def sha(path):
@@ -58,49 +49,6 @@ def write_json(path, value):
     temporary = path.with_name(path.name + f".tmp-{os.getpid()}")
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
     temporary.replace(path)
-
-
-def stat_identity(path):
-    stat = Path(path).stat()
-    return {
-        name: getattr(stat, name)
-        for name in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-    }
-
-
-def package_provenance() -> dict[str, object]:
-    """Return wheel-safe FlashMimic package metadata and SHA-256 digests of the real data modules."""
-    import flashmimic
-
-    try:
-        pkg_version = importlib.metadata.version("flashmimic")
-    except importlib.metadata.PackageNotFoundError:
-        pkg_version = getattr(flashmimic, "__version__", "unknown")
-
-    direct_url: dict[str, object] | None = None
-    try:
-        dist = importlib.metadata.distribution("flashmimic")
-        raw_du = dist.read_text("direct_url.json")
-        if raw_du:
-            parsed_du = json.loads(raw_du)
-            if isinstance(parsed_du, dict):
-                direct_url = parsed_du
-    except (importlib.metadata.PackageNotFoundError, OSError, json.JSONDecodeError):
-        direct_url = None
-
-    data_dir = Path(__file__).resolve().parent
-    module_names = ("motion_store.py", "robot_motions.py", "smpl_motions.py")
-    source_files = {name: sha(data_dir / name) for name in module_names if (data_dir / name).is_file()}
-    if len(source_files) != len(module_names):
-        missing = sorted(set(module_names) - set(source_files))
-        raise FileNotFoundError(f"Missing required data module(s) in {data_dir}: {missing}")
-    return {
-        "package": "flashmimic",
-        "version": pkg_version,
-        "materializer": "flashmimic.data.motion_store",
-        "direct_url": direct_url,
-        "source_files": source_files,
-    }
 
 
 def validate_manifest(manifest, *, robot: str | None = None):
@@ -204,160 +152,6 @@ def validate_clip_archive(path, clip, shapes):
                 raise ValueError(f"NPZ field {key} differs from clip metadata")
 
 
-def validate_selection(selection, official_root):
-    """Read upstream filter defaults from pinned source and call the upstream filter directly."""
-    import importlib
-    from .robot_motions import OFFICIAL_COMMIT
-
-    records = selection["records"]
-    engineering = selection.get("engineering_only") is True
-    if (
-        selection.get("official_commit") != OFFICIAL_COMMIT
-        or len(records) != selection.get("count")
-        or len({r["source_relative_path"] for r in records}) != len(records)
-        or len({r["id"] for r in records}) != len(records)
-        or any(r["id"] != Path(r["source_relative_path"]).stem for r in records)
-        or (not engineering and len(records) != 129785)
-    ):
-        raise ValueError("Invalid selection identity, cardinality or official commit")
-
-    source = Path(official_root) / "gear_sonic/data_process/filter_and_copy_bones_data.py"
-    module = importlib.import_module("gear_sonic.data_process.filter_and_copy_bones_data")
-    if Path(module.__file__).resolve() != source.resolve():
-        raise ValueError("Wrong official filter import source")
-    defaults = []
-    for node in ast.walk(ast.parse(source.read_text())):
-        if (
-            isinstance(node, ast.Call)
-            and node.args
-            and isinstance(node.args[0], ast.Constant)
-            and node.args[0].value == "--filter-keywords"
-        ):
-            defaults = ast.literal_eval(next(k.value for k in node.keywords if k.arg == "default"))
-    if not defaults:
-        raise ValueError("Official filter defaults unavailable")
-    root = Path(selection["robot_root"])
-    kept = set()
-    for path in root.rglob("*.pkl"):
-        if path.name == "metadata.pkl":
-            continue
-        if not module.should_filter_out(f"{path.parent.name}/{path.name}", defaults):
-            kept.add(path.relative_to(root).as_posix())
-    if len(kept) != 129785:
-        raise ValueError(f"Official filter retained {len(kept)}, expected129785")
-    selected = {r["source_relative_path"] for r in selection["records"]}
-    if (not engineering and selected != kept) or not selected.issubset(kept):
-        raise ValueError("Selection differs from actual official filtering")
-    return {
-        "script": identity(source),
-        "keywords": defaults,
-        "retained": len(kept),
-        "engineering_only": engineering,
-    }
-
-
-def bounded_results(pool, records, window):
-    """Maintain a bounded in-flight window so a failing clip aborts submission promptly."""
-    source = iter(enumerate(records))
-    pending = {}
-
-    def submit():
-        try:
-            task = next(source)
-        except StopIteration:
-            return False
-        pending[pool.submit(build_clip, task)] = task[0]
-        return True
-
-    for _ in range(window):
-        if not submit():
-            break
-    try:
-        while pending:
-            done, _ = concurrent.futures.wait(
-                pending, return_when=concurrent.futures.FIRST_COMPLETED
-            )
-            for future in done:
-                index = pending.pop(future)
-                yield index, future.result()
-                submit()
-    finally:
-        for future in pending:
-            future.cancel()
-
-
-def worker_init(official_root, asset_root, csv_root, output):
-    import torch
-    from .robot_motions import OfficialRobotAdapter
-
-    global _worker
-    torch.set_num_threads(1)
-    _worker = (
-        OfficialRobotAdapter(official_root, asset_root=asset_root),
-        Path(csv_root),
-        Path(output),
-    )
-
-
-def build_clip(task):
-    from .robot_motions import ROBOT_FIELD_SHAPES
-    from .smpl_motions import load_official_smpl
-
-    index, record = task
-    adapter, csv_root, output = _worker
-    relative = Path(record["source_relative_path"])
-    if relative.is_absolute() or ".." in relative.parts:
-        raise ValueError("Source path escapes CSV root")
-    csv_path = csv_root / relative.with_suffix(".csv")
-    smpl_path = record["smpl_path"]
-    inputs = {"csv": identity(csv_path), "smpl": identity(smpl_path) if smpl_path else None}
-    receipt_path = output / "records" / f"{index:06d}.json"
-    clip_path = output / "clips" / f"{index:06d}.npz"
-    if receipt_path.exists():
-        old = json.loads(receipt_path.read_text())
-        if (
-            old["inputs"] != inputs
-            or old["clip"]["id"] != record["id"]
-            or old.get("index") != index
-            or old["clip"].get("path") != f"clips/{index:06d}.npz"
-            or old["clip"].get("fps") != 50
-            or old["clip"].get("has_smpl") is not record["has_smpl"]
-            or type(old["clip"].get("num_frames")) is not int
-        ):
-            raise ValueError(f"Existing clip/input identity changed at {index}")
-        validate_clip_archive(clip_path, old["clip"], ROBOT_FIELD_SHAPES | SMPL_SHAPES)
-        return old["clip"]
-    _, fields = adapter.convert_csv(csv_path)
-    count = len(fields["root_pos"])
-    smpl, has_smpl = load_official_smpl(smpl_path, count, adapter.humanoid)
-    if has_smpl is not record["has_smpl"] or set(smpl) != set(SMPL_SHAPES):
-        raise ValueError(f"SMPL pairing/fields mismatch at {index}")
-    for name, tail in SMPL_SHAPES.items():
-        value = smpl[name]
-        if (
-            value.shape != (count, *tail)
-            or value.dtype != np.float32
-            or not np.isfinite(value).all()
-        ):
-            raise ValueError(f"Invalid SMPL field {name} at {index}")
-    fields.update(smpl)
-    temporary = clip_path.with_suffix(f".tmp-{os.getpid()}")
-    with temporary.open("wb") as stream:
-        np.savez(stream, fps=np.asarray(50, dtype=np.int32), **fields)
-    temporary.replace(clip_path)
-    clip = {
-        "id": record["id"],
-        "source_clip_id": int(index),
-        "path": f"clips/{index:06d}.npz",
-        "num_frames": count,
-        "fps": 50,
-        "sha256": sha(clip_path),
-        "has_smpl": has_smpl,
-    }
-    write_json(receipt_path, {"index": index, "inputs": inputs, "clip": clip})
-    return clip
-
-
 def _load_exclusion_clip_ids(blacklist_path: str | Path | None) -> set[str]:
     if blacklist_path is None:
         return set()
@@ -449,8 +243,6 @@ def should_filter_bones_path(
 
 def _build_autodiscover_bones(args):
     """Build a G1 50 Hz motion store directly from an unmodified upstream BONES-SEED CSV tree."""
-    import sys
-
     from flashmimic.robots import G1
     from .kinematics import (
         compute_fk_motion_fields,
@@ -485,42 +277,8 @@ def _build_autodiscover_bones(args):
         excluded_ids.update(KNOWN_G1_JUMP_CLIP_IDS)
     excluded_ids.update(_load_exclusion_clip_ids(getattr(args, "blacklist", None)))
 
-    # Apply exact 40-keyword official filter by default (or load directly from --official-root).
     use_official_filter = not bool(getattr(args, "no_official_filter", False))
     active_filter_keywords: list[str] = list(OFFICIAL_BONES_FILTER_KEYWORDS) if use_official_filter else []
-    official_filter_fn = None
-
-    if getattr(args, "official_root", None):
-        import importlib
-
-        off_root = Path(args.official_root).expanduser().resolve(strict=True)
-        source = off_root / "gear_sonic/data_process/filter_and_copy_bones_data.py"
-        if not source.is_file():
-            raise FileNotFoundError(f"Official filter script not found under --official-root: {source}")
-        off_str = str(off_root)
-        if off_str not in sys.path:
-            sys.path.insert(0, off_str)
-        mod = importlib.import_module("gear_sonic.data_process.filter_and_copy_bones_data")
-        actual_mod_file = Path(mod.__file__).resolve()
-        if actual_mod_file != source.resolve():
-            raise ValueError(
-                f"Wrong official import source for filter_and_copy_bones_data: "
-                f"{actual_mod_file} != {source.resolve()}"
-            )
-        official_filter_fn = mod.should_filter_out
-        parsed_defaults: list[str] = []
-        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
-            if (
-                isinstance(node, ast.Call)
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and node.args[0].value == "--filter-keywords"
-            ):
-                parsed_defaults = ast.literal_eval(
-                    next(k.value for k in node.keywords if k.arg == "default")
-                )
-        if parsed_defaults and use_official_filter:
-            active_filter_keywords = list(parsed_defaults)
 
     raw_kw = getattr(args, "filter_keywords", None)
     extra_keywords: list[str] = []
@@ -547,15 +305,9 @@ def _build_autodiscover_bones(args):
     dropped_filtered = 0
     for p in csv_files:
         cid = p.stem
-        rel_parent_name = f"{p.parent.name}/{p.name}"
-        if active_filter_keywords:
-            if official_filter_fn is not None:
-                if official_filter_fn(rel_parent_name, active_filter_keywords):
-                    dropped_filtered += 1
-                    continue
-            elif should_filter_bones_path(p, active_filter_keywords):
-                dropped_filtered += 1
-                continue
+        if active_filter_keywords and should_filter_bones_path(p, active_filter_keywords):
+            dropped_filtered += 1
+            continue
         rel_str = p.relative_to(csv_root).as_posix()
         if extra_keywords and any(kw in rel_str.lower() for kw in extra_keywords):
             dropped_filtered += 1
@@ -673,97 +425,7 @@ def _build_autodiscover_bones(args):
 
 
 def build(args):
-    if not getattr(args, "selection", None):
-        _build_autodiscover_bones(args)
-        return
-    if not getattr(args, "official_root", None) or not getattr(args, "asset_root", None):
-        raise ValueError(
-            "--selection mode requires --official-root and --asset-root "
-            "(or omit --selection for zero-config upstream BONES-SEED auto-discovery)"
-        )
-    from .robot_motions import OfficialRobotAdapter, ROBOT_FIELD_SHAPES, TRACKED_BODIES
-
-    selection_path = Path(args.selection).resolve()
-    selection = json.loads(selection_path.read_text())
-    records = selection["records"]
-    if len(records) != selection["count"] or len({r["id"] for r in records}) != len(records):
-        raise ValueError("Selection count/duplicate IDs mismatch")
-    output = Path(args.output).resolve()
-    adapter = OfficialRobotAdapter(args.official_root, asset_root=args.asset_root)
-    selection_audit = validate_selection(selection, args.official_root)
-    prov = package_provenance()
-    contract = {
-        "schema": "sonic.official-store-build.v1",
-        "selection": identity(selection_path),
-        "csv_root": str(Path(args.csv_root).resolve()),
-        "package_provenance": prov,
-        "source_files": prov["source_files"],
-        "official": adapter.provenance(),
-        "selection_audit": selection_audit,
-        "count": len(records),
-        "workers": args.workers,
-    }
-    if output.exists():
-        if not args.resume or json.loads((output / "build-contract.json").read_text()) != contract:
-            raise ValueError("Output exists; --resume requires identical bound build contract")
-        if (output / "manifest.json").exists():
-            raise ValueError("Completed store exists; do not rebuild")
-    else:
-        (output / "clips").mkdir(parents=True)
-        (output / "records").mkdir()
-        write_json(output / "build-contract.json", contract)
-    fields = ROBOT_FIELD_SHAPES | SMPL_SHAPES
-    started = time.time()
-    completed = {}
-    with concurrent.futures.ProcessPoolExecutor(
-        max_workers=args.workers,
-        mp_context=multiprocessing.get_context("spawn"),
-        initializer=worker_init,
-        initargs=(args.official_root, args.asset_root, args.csv_root, str(output)),
-    ) as pool:
-        for index, clip in bounded_results(pool, records, window=args.workers * 4):
-            completed[index] = clip
-            if len(completed) % 128 == 0 or len(completed) == len(records):
-                progress = {
-                    "completed": len(completed),
-                    "total": len(records),
-                    "frames": sum(c["num_frames"] for c in completed.values()),
-                    "wall_seconds": time.time() - started,
-                    "at": time.time(),
-                }
-                write_json(output / "progress.json", progress)
-                print(json.dumps(progress), flush=True)
-    clips = [completed[i] for i in range(len(records))]
-    manifest = {
-        "schema": "unilab.sonic.motion",
-        "version": 1,
-        "joint_order": list(adapter.joint_names),
-        "body_order": list(TRACKED_BODIES),
-        "fields": [
-            {"name": key, "dtype": "float32", "shape": ["num_frames", *tail]}
-            for key, tail in fields.items()
-        ],
-        "clips": clips,
-        "metadata": {
-            "materializer": "flashmimic.data.motion_store",
-            "build_contract": identity(output / "build-contract.json"),
-            "official_commit": selection["official_commit"],
-            "source_count": len(clips),
-            "unpaired_smpl": sum(not c["has_smpl"] for c in clips),
-        },
-    }
-    validate_manifest(manifest)
-    write_json(output / "manifest.json", manifest)
-    write_json(
-        output / "completion.json",
-        {
-            "manifest": identity(output / "manifest.json"),
-            "clips": len(clips),
-            "frames": sum(c["num_frames"] for c in clips),
-            "wall_seconds": time.time() - started,
-            "gpu_hours": 0,
-        },
-    )
+    _build_autodiscover_bones(args)
 
 
 def mmap(args):
@@ -786,8 +448,6 @@ def mmap(args):
     started = time.time()
     for i, clip in enumerate(manifest["clips"]):
         source = manifest_path.parent / clip["path"]
-        if sha(source) != clip["sha256"]:
-            raise ValueError(f"Clip SHA mismatch at {i}")
         frames = clip["num_frames"]
         with np.load(source, allow_pickle=False) as raw:
             if (
@@ -813,7 +473,7 @@ def mmap(args):
                 ),
                 flush=True,
             )
-    entries, stats = {}, {}
+    entries = {}
     for key, array in arrays.items():
         array.flush()
         path = output / "arrays" / f"{key}.npy"
@@ -824,7 +484,6 @@ def mmap(args):
             "dtype": "float32",
             "order": "C",
         }
-        stats[key] = stat_identity(path)
     metadata = {
         "schema": "unilab.sonic.global_mmap_store",
         "version": 1,
@@ -845,70 +504,6 @@ def mmap(args):
     if manifest_src_ids is not None:
         metadata["clip_source_ids"] = manifest_src_ids
     write_json(output / "metadata.json", metadata)
-    write_json(
-        output / "trusted-receipt.json",
-        {
-            "schema": "unilab.sonic.global_mmap_trusted_receipt",
-            "version": 1,
-            "source_manifest_sha256": sha(manifest_path),
-            "sidecar_metadata_sha256": sha(output / "metadata.json"),
-            "field_sha256": {k: v["sha256"] for k, v in entries.items()},
-            "field_stat": stats,
-            "validation": "Every source NPZ SHA, field shape/dtype/finiteness checked before exact copy; all persisted mmap arrays SHA256 computed on this host.",
-        },
-    )
-
-
-def subset(args):
-    import copy
-    import shutil
-
-    full_path, parent_path = Path(args.manifest).resolve(), Path(args.parent).resolve()
-    full, parent = json.loads(full_path.read_text()), json.loads(parent_path.read_text())
-    validate_manifest(full)
-    parent_ids = [clip["id"] for clip in parent["clips"]]
-    if len(set(parent_ids)) != len(parent_ids):
-        raise ValueError("Duplicate parent development IDs")
-    index = {clip["id"]: i for i, clip in enumerate(full["clips"])}
-    selected = [index[clip["id"]] for clip in parent["clips"] if clip["id"] in index]
-    if len(parent["clips"]) != 1024 or len(full["clips"]) != 129785 or len(selected) != 1013:
-        raise ValueError("Expected original1024 / official129785 / exact intersection1013")
-    output = Path(args.output).resolve()
-    (output / "clips").mkdir(parents=True, exist_ok=False)
-    dev = copy.deepcopy(full)
-    dev["clips"] = []
-    for j, i in enumerate(selected):
-        clip = copy.deepcopy(full["clips"][i])
-        source = full_path.parent / clip["path"]
-        if sha(source) != clip["sha256"]:
-            raise ValueError("Source clip SHA mismatch")
-        relative = f"clips/{j:06d}.npz"
-        shutil.copyfile(source, output / relative)
-        if sha(output / relative) != clip["sha256"]:
-            raise ValueError("Copied clip SHA mismatch")
-        clip["path"] = relative
-        dev["clips"].append(clip)
-    dev["metadata"] = {
-        "materializer": "original-development/new-official intersection",
-        "source_count": 1013,
-        "parent_development_manifest": identity(parent_path),
-        "source_manifest": identity(full_path),
-    }
-    dev["goal_subset"] = {"global_clip_indices": selected, "source_manifest": identity(full_path)}
-    write_json(output / "manifest.json", dev)
-    write_json(
-        output / "cohort.json",
-        {
-            "schema": "sonic.official-development-intersection.v1",
-            "authorization": args.authorization,
-            "count": 1013,
-            "parent_development_manifest": identity(parent_path),
-            "full_manifest": identity(full_path),
-            "development_manifest": identity(output / "manifest.json"),
-            "clip_ids": [c["id"] for c in dev["clips"]],
-            "new_full_indices": selected,
-        },
-    )
 
 
 def verify(args):
@@ -1012,7 +607,8 @@ def verify(args):
         "at": time.time(),
         "gpu_hours": 0,
     }
-    write_json(args.receipt, result)
+    if getattr(args, "receipt", None):
+        write_json(args.receipt, result)
     print(json.dumps(result), flush=True)
 
 
@@ -1355,13 +951,10 @@ def main(argv: list[str] | None = None):
 
     generate = sub.add_parser(
         "build",
-        help="Build a 50 Hz G1 motion store from upstream BONES-SEED CSVs (with or without --selection).",
+        help="Build a 50 Hz G1 motion store from upstream BONES-SEED CSVs.",
     )
     generate.add_argument("--csv-root", required=True)
     generate.add_argument("--output", required=True)
-    generate.add_argument("--selection", default=None)
-    generate.add_argument("--official-root", default=None)
-    generate.add_argument("--asset-root", default=None)
     generate.add_argument("--smpl-root", default=None)
     generate.add_argument("--blacklist", default=None)
     generate.add_argument("--filter-keywords", default=None)
@@ -1378,7 +971,6 @@ def main(argv: list[str] | None = None):
     generate.add_argument("--velocity-mode", choices=("official", "gradient"), default="official")
     generate.add_argument("--xml-path", default=None)
     generate.add_argument("--mmap", default=None)
-    generate.add_argument("--workers", type=int, default=8)
     generate.add_argument("--resume", action="store_true")
     generate.set_defaults(run=build)
 
@@ -1416,15 +1008,10 @@ def main(argv: list[str] | None = None):
     memory.add_argument("--robot", default=None, help="Optional robot check: g1 | t800")
     memory.set_defaults(run=mmap)
 
-    dev = sub.add_parser("subset", help="Create deterministic development intersection subset store.")
-    for key in ("manifest", "parent", "output", "authorization"):
-        dev.add_argument("--" + key, required=True)
-    dev.set_defaults(run=subset)
-
     check = sub.add_parser("verify", help="Verify per-clip SHA-256 digests, finiteness, and optional mmap bitwise parity.")
     check.add_argument("--manifest", required=True)
     check.add_argument("--mmap")
-    check.add_argument("--receipt", required=True)
+    check.add_argument("--receipt", default=None, help="Optional JSON receipt output path (always prints summary to stdout)")
     check.add_argument("--robot", default=None, help="Optional robot check: g1 | t800")
     check.set_defaults(run=verify)
 

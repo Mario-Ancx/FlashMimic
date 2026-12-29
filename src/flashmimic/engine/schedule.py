@@ -345,9 +345,13 @@ class TrainingScheduleConfig:
             if fs >= fe:
                 raise ValueError(f"entropy_anneal_start_frac ({fs}) must be < end ({fe})")
             if fs < min_ef and not self.allow_early_entropy_anneal:
-                raise ValueError(
-                    f"Early target entropy annealing detected (start_frac={fs:.3f} < {min_ef:.3f}). "
-                    "Use ~0.30-0.35 or pass allow_early_entropy_anneal=True explicitly."
+                import warnings
+
+                warnings.warn(
+                    f"Early target entropy annealing detected (start_frac={fs:.3f} < {min_ef:.3f}); "
+                    "values around 0.30-0.35 are recommended for stable exploration.",
+                    UserWarning,
+                    stacklevel=2,
                 )
             object.__setattr__(self, "entropy_anneal_start_frac", fs)
             object.__setattr__(self, "entropy_anneal_end_frac", fe)

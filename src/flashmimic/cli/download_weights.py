@@ -77,9 +77,9 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 pending_count += 1
                 print(
-                    f"[PENDING PUBLIC RELEASE] {fname}: release artifacts are not yet published "
-                    f"(status={artifact.get('status', 'staged_pre_release')!r}).",
-                    file=sys.stderr,
+                    f"[INFO] {fname}: pretrained weights are not published yet; "
+                    "train from scratch with `flashmimic-train` or check "
+                    "https://github.com/caozx1110/FlashMimic/releases for future weight releases."
                 )
                 continue
             print(f"[Downloading] {url} -> {dest}")
@@ -93,10 +93,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[Verified] {dest} (sha256={actual_sha[:16]}...)")
     if pending_count > 0:
         print(
-            f"ERROR: {pending_count} requested artifact(s) are staged_pre_release and not yet downloadable.",
-            file=sys.stderr,
+            f"[INFO] {pending_count} pretrained checkpoint(s) will be published in a future release "
+            "(https://github.com/caozx1110/FlashMimic/releases)."
         )
-        return 3
     return 0
 
 

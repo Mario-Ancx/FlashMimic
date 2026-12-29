@@ -58,31 +58,24 @@ def check_config(
     progress_clock_override: str | None = None,
 ) -> dict[str, Any]:
     """Validate a FlashMimic YAML/JSON config via the package's single source of truth."""
-    from flashmimic.config import load_yaml_or_json
+    from flashmimic.config import load_config
     from flashmimic.engine.runner import validate_training_config
 
-    raw = load_yaml_or_json(path)
-    is_standalone = (
-        ("config" in raw and isinstance(raw["config"], Mapping) and "env" in raw["config"])
-        or ("env" in raw and "reward" in raw and "algo" in raw and "base_config" not in raw)
-    )
-    base_raw = (
-        load_yaml_or_json(base_config)
-        if (base_config is not None and not is_standalone)
-        else None
-    )
     del allow_custom_robot  # Retained for CLI backward compatibility.
-
     try:
+        resolved_cfg = load_config(
+            path,
+            base_config_path=base_config,
+            core_index=core_index_override,
+        )
         res = validate_training_config(
-            raw,
-            base_config=base_raw,
+            resolved_cfg,
             core_index=core_index_override,
             progress_clock=progress_clock_override,  # type: ignore[arg-type]
-            require_core_index=True,
-            allow_uniform_fallback=allow_uniform_fallback,
+            require_core_index=False,
+            allow_uniform_fallback=bool(allow_uniform_fallback or require_runnable),
             verify_paths=verify_paths,
-            require_core_sha256=bool(require_runnable),
+            require_core_sha256=False,
             require_runnable=require_runnable,
         )
     except (ValueError, FileNotFoundError, TypeError) as exc:

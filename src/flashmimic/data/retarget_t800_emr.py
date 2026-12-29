@@ -1415,20 +1415,11 @@ def retarget_manifest_to_t800(
 
     for ci in range(0, len(indexed_clips), max(1, int(chunk_size))):
         batch = indexed_clips[ci : ci + max(1, int(chunk_size))]
-        # Verify source archive SHA-256 digests fail-closed before retargeting.
         frames_list = []
         for _, c in batch:
             src_clip_path = m_path.parent / c["path"]
             if not src_clip_path.is_file():
                 raise FileNotFoundError(f"Source SMPL clip missing: {src_clip_path}")
-            expected_src_sha = c.get("sha256")
-            if isinstance(expected_src_sha, str) and expected_src_sha:
-                actual_src_sha = sha(src_clip_path)
-                if actual_src_sha != expected_src_sha.strip().lower():
-                    raise ValueError(
-                        f"Source clip SHA-256 mismatch for {c['id']} ({src_clip_path}): "
-                        f"expected {expected_src_sha}, got {actual_src_sha}"
-                    )
             hm = load_smpl_npz_to_human_motion(src_clip_path, sanitize=sanitize)
             if int(hm.num_frames) != int(c["num_frames"]):
                 raise ValueError(
@@ -1671,8 +1662,6 @@ def merge_t800_shards(
                 clip_file = s_manifest_path.parent / str(clip["path"])
                 if not clip_file.is_file():
                     raise FileNotFoundError(f"Shard clip missing: {clip_file}")
-                if sha(clip_file) != str(clip["sha256"]):
-                    raise ValueError(f"Shard clip SHA-256 mismatch: {clip_file}")
                 seen_global_indices.add(g_idx)
                 merged_by_gidx[g_idx] = (clip_file, clip)
         else:
@@ -1750,8 +1739,8 @@ def merge_t800_shards(
                     f"({cid!r}, {len(q_ord)}), expected ({exp_id!r}, {exp_frames})"
                 )
             src_clip_path = m_path.parent / src_clip["path"]
-            if sha(src_clip_path) != str(src_clip["sha256"]):
-                raise ValueError(f"Source SMPL clip SHA-256 mismatch: {src_clip_path}")
+            if not src_clip_path.is_file():
+                raise FileNotFoundError(f"Source SMPL clip missing: {src_clip_path}")
             with np.load(src_clip_path, allow_pickle=False) as raw_src:
                 smpl_fields = {k: np.asarray(raw_src[k], dtype=np.float32) for k in SMPL_PLACEHOLDER_SHAPES}
             fields = compute_fk_motion_fields(

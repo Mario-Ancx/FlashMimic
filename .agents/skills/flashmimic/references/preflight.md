@@ -6,21 +6,20 @@ All `check_contract.py` subcommands emit machine-readable JSON to stdout and exi
 
 ## 1. Configuration & Runtime Execution Path `[Contract/Check]`
 
-For an executable pre-flight check (resolving an overlay onto a base config and verifying on-disk prototype index JSON + SHA-256):
+For an executable pre-flight check (resolving chained `base_config` overlays and verifying an optional on-disk prototype index JSON):
 ```bash
 python3 .agents/skills/flashmimic/scripts/check_contract.py config <recipe.yaml> \
-  --base-config <base.yaml> --core-index <core_index.json> --verify-paths --require-runnable
-# Or explicitly opt into failure-bin + coverage fallback when no prototype index is bound:
-python3 .agents/skills/flashmimic/scripts/check_contract.py config <recipe.yaml> \
-  --base-config <base.yaml> --allow-uniform-fallback --require-runnable
+  --core-index <core_index.json> --verify-paths --require-runnable
+# Or without a prototype index (falls back cleanly to failure-bin + coverage Sampling):
+python3 .agents/skills/flashmimic/scripts/check_contract.py config <recipe.yaml> --require-runnable
 ```
-*(Omitting `--verify-paths` and `--require-runnable` runs a **schema-only** check; a passing schema-only check does not prove the config is runnable or that data paths exist. Note: this standalone stdlib script validates the documented static configuration schema, schedule constraints, and optional on-disk prototype index; live runtime assembly, corpus clip-order binding, and simulator buffer checks run inside the public training runner.)*
+*(Omitting `--verify-paths` and `--require-runnable` runs a **schema-only** check; a passing schema-only check does not prove data paths exist.)*
 
 Verify all seven invariants:
-1. **Overlay vs runnable completeness**: Recipe overlays (which specify only overrides over a base config) must be merged onto their base config before constructing `make_learner` or `TrainingEngine`. Fail closed if `training.use_amp`, `n_step`, `replay_batch_transform.builder`, `env.actions.joint_pos.{actuator_names,scale,decoder}`, or Critic `body_support` is missing.
-2. **Fail-closed unknown keys & strict booleans**: Unknown/misspelled fields and stringified booleans (e.g., `allow_uniform_fallback: "false"`) must fail loudly rather than silently falling back or evaluating truthy.
+1. **Overlay vs runnable completeness**: Recipe overlays (which specify only overrides over `base_config`) must be merged before constructing `make_learner` or `TrainingEngine`. Fail closed if `training.use_amp`, `n_step`, `replay_batch_transform.builder`, `env.actions.joint_pos.{actuator_names,scale,decoder}`, or Critic `body_support` is missing.
+2. **Warn on unknown keys & strict booleans**: Unknown/misspelled fields emit clear warnings (freeform `notes:` / `metadata:` blocks are accepted cleanly), while stringified booleans (e.g., `terrain_enabled: "false"`) fail loudly.
 3. **Explicit outer UTD & reachable `learning_starts`**: Pass `updates_per_env_step` explicitly (never silently defaulting to `1`), verify inner `algo.updates_per_step == 1` (unsupported inner UTD > 1 fails closed), verify `learning_starts <= replay_buffer_n` (otherwise replay never becomes ready), and reject `overlap_streams=true` combined with `env_steps_per_update > 1`.
-4. **Explicit `source_core_index` semantic gate**: When prototype warm-start + failure-critical rewind (`PrototypeCriticalSampling`) is enabled, verify not only the SHA-256 digest of `source_core_index` but also its JSON semantics (`eligible` and `core` are non-empty, duplicate-free integer lists, `core` is a subset of `eligible`, and `len(eligible)` matches the training corpus clip count). If running intentionally without a prototype index, pass `allow_uniform_fallback=True` explicitly so the runner scrubs core/mode keys and logs the exact fallback distribution (`failure_bins_plus_inv_sqrt_coverage`) in the manifest.
+4. **Prototype `source_core_index` semantic gate**: When `--core-index` is supplied, verify its JSON semantics (`eligible` and `core` are non-empty, duplicate-free integer lists, `core` is a subset of `eligible`, `len(eligible)` matches the training corpus clip count, and optional `clip_ids`/`manifest_sha256`/`--source-core-sha256` match when present). When omitted, the runner logs a warning and falls back cleanly to failure-bin + inverse-sqrt coverage `Sampling`.
 5. **Single source of truth for curricula & clocks**: Confirm the public training runner and curriculum scheduler drive `set_schedule`, `set_delay_prob`, and `acc_weight` (shape `(1,)`) from a single declared `progress_clock` (`"wall_clock"` or `"updates"`), and assert live device tensors match at `progress = 0%, 6%, 20%, 35%, 60%, 75%, 85%, 100%`.
 6. **Import path & parameter-count sanity**: Log actual `module.__file__` for learner, actor, and simulator; assert instantiated parameter counts match expectations; run a 1-step checkpoint save/load roundtrip. Never put a directory containing stale vendored packages onto `PYTHONPATH` where it shadows installed frameworks.
 7. **PER-before-DirectMirror update order**: On every learner update step `s`, `per.update_beta_for_iteration(s)` and `per.update_alpha_for_iteration(s)` must execute **before** `DirectMirror` sampling and `update_cycle` (already enforced inside `FlashSAC.update()`).

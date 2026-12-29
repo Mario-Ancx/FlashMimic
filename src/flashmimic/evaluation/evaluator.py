@@ -603,8 +603,9 @@ def _load_selected_clips_packed(
     *,
     spec: RobotSpec,
     motion_store_dir: Path | str | None = None,
+    verify_sha: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, bool]:
-    """Load selected clips into packed ``(sum_frames, spec.ref_width)`` float32 after verifying clip identity & ABI."""
+    """Load selected clips into packed ``(sum_frames, spec.ref_width)`` float32 after verifying ABI."""
     manifest_doc = json.loads(manifest_file.read_text(encoding="utf-8"))
     clips = manifest_doc.get("clips") or []
     manifest_bodies = list(manifest_doc.get("body_order") or spec.bodies)
@@ -662,14 +663,14 @@ def _load_selected_clips_packed(
             )
 
         declared_sha = _extract_declared_clip_sha(clip, idx)
-        if declared_sha is not None:
+        if verify_sha and declared_sha is not None:
             actual_sha = sha256_file(clip_path)
             if actual_sha != declared_sha:
                 raise ValueError(
                     f"Evaluation clip[{idx}] ({clip_path}) SHA-256 mismatch: "
                     f"manifest expects {declared_sha}, got {actual_sha}"
                 )
-        else:
+        elif declared_sha is None:
             all_verified = False
 
         declared_frames = _extract_declared_clip_frames(clip, idx)

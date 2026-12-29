@@ -29,8 +29,6 @@ flashmimic:
   wall_clock_minutes: 90
   updates_per_minute: 2565
   schedule_steps: 230850
-  lr_scale: 1.25
-  ema_half_life_ratio: 0.02166
   exact_reflection_equivariance: true
   disable_sensors: true
   prune_self_collision: true
@@ -82,12 +80,9 @@ flashmimic:
     air_rot_requires_airborne: true
     propagate_t3_to_clip: true
   sampler: PrototypeCriticalSampling
-  source_core_index: null  # Bind via --core-index / FLASHMIMIC_CORE_INDEX (verified against source_core_sha256)
-  source_core_sha256: 4e8f77d856ec9d938d8de17ad374d9dec072cebac02ffaa5293af33c837f159c
+  source_core_index: null  # Optional: pass --core-index (omitting falls back cleanly to Sampling)
   source_schedule_mode: hard_tail
-  clip_blacklist_path: null  # Bundled 350-clip clean-flat blacklist (--clip-blacklist configs/data/g1_flat_blacklist.json)
-  clip_blacklist_sha256: 9e600d8208ffa70b42b0bec4c39d0e224a7879dda5755db04ca730bfcdc874c6
-  expected_active_clips: 129430  # Cleaned flat corpus (129,780 - 350); relaxed under --allow-uniform-fallback
+  clip_blacklist_path: null  # Optional: --clip-blacklist configs/data/g1_flat_blacklist.json
   mjwarp_njmax: 768
 
 algo:

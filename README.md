@@ -39,7 +39,7 @@
 
 ## Benchmark Summary
 
-> **Scope, Zero-Weights Release & Provenance Notes**: **Pretrained model checkpoints are not included in this initial release and will be published separately in a future release.** This repository provides the complete **From Scratch (Zero-to-One)** pipeline — from upstream public datasets (BONES-SEED, LAFAN1, GRAIL) and bundled pure-ID blacklists/splits/EMR configs through 50 Hz motion-store preparation, deterministic 4,096-prototype `core_index.json` generation, training, evaluation, ONNX export, CPU MuJoCo Sim2Sim, interactive Viser playback, and C++17 G1 deployment. All paper metrics in Tables 1–3 were measured on the research training engine under the frozen evaluation protocol (not re-run end-to-end on this packaged release tree). The checked-in H200 presets (`g1_default.yaml`, `g1_robust.yaml`, `g1_real.yaml`, `t800_default.yaml`) and timed consumer presets (`g1_rtx4090_24gb.yaml`, `g1_rtx5090_32gb.yaml`) match their settled training recipes key-for-key under public semantic names; `g1_terrain.yaml` aligns to the settled annealed schedule (`218,700` updates, `mjwarp_nconmax=96`, default OFF) with `terrain-demo` synthetic pack generation and GRAIL terrain schema support; and `g1_l40s_45gb.yaml` / `g1_rtx4090_48gb.yaml` are unmeasured workstation hardware templates (the archived paper Table VIII workstation rows came from an earlier `267,840`-update recipe, not these new presets). Pure-ID corpus blacklists (`configs/data/g1_flat_blacklist.json`, SHA `9e600d82...`; `configs/data/t800_blacklist.json`, SHA `50fbe11e...`), the 517-actor `85/5/10` zero-leakage split (`configs/data/g1_actor_split_85_5_10.json`), and the T800 EMR config (`configs/retarget/smplx_to_t800_emr.json`) are bundled directly in this repository; raw third-party motion capture datasets, external robot meshes, and GRAIL USD assets are obtained separately from their upstream sources.
+> **Scope & Zero-Weights Policy**: **Pretrained model checkpoints are not included in this initial release and will be published in a future release.** This repository provides the full **From Scratch (Zero-to-One)** pipeline — from upstream public datasets (BONES-SEED, LAFAN1, GRAIL) and bundled pure-ID blacklists/splits/EMR configs through 50 Hz motion-store preparation, deterministic 4,096-prototype `core_index.json` generation, training, evaluation, ONNX export, CPU MuJoCo Sim2Sim, interactive Viser playback, and C++17 G1 deployment. Paper metrics in Tables 1–3 were measured on the research training engine under the frozen evaluation protocol; see [`docs/DATA_PREPARATION.md`](docs/DATA_PREPARATION.md) for canonical corpus hashes and provenance details.
 
 ### 1. Unitree G1 29-DoF Main Comparison (`129,430` Clips & `LAFAN1-862`, Deterministic)
 
@@ -87,126 +87,62 @@
 
 ---
 
-## Quickstart
-
-### 1. Installation
-
-Official PyPI `unilab==1.7.0` and `unisim-core==2.11.1` with compatible `mujoco>=4.1.0,<4.3` and `mujoco-warp>=4.1.0,<4.3` (no external git forks):
+## Quickstart (4 Commands)
 
 ```bash
-git clone https://github.com/caozx1110/FlashMimic.git
-cd FlashMimic
+# 1. Install (official PyPI UniLab 1.7.0 + MJWarp >= 4.1.0, no external forks)
+git clone https://github.com/caozx1110/FlashMimic.git && cd FlashMimic
 uv sync --extra mjwarp
+
+# 2. Prepare 50 Hz motion data (custom trajectories or full upstream BONES-SEED)
+uv run flashmimic-prepare-data from-joints --robot g1 --input /path/to/trajectories --output data/my_g1
+
+# 3. Train on a single GPU (small <=5,000-clip stores load .npz directly; omitting --core-index falls back to Sampling)
+uv run flashmimic-train --config configs/g1_default.yaml --motion-manifest data/my_g1/manifest.json --output-dir runs/my_g1
+
+# 4. Evaluate or export static ONNX + CPU MuJoCo Sim2Sim
+uv run flashmimic-eval --checkpoint runs/my_g1/actor_ema.pt --manifest data/my_g1/manifest.json --output-dir evals/my_g1
+uv run flashmimic-export --checkpoint runs/my_g1/actor_ema.pt --output-dir bundles/my_g1
 ```
 
-### 1.5 From Scratch (Zero-to-One) Data Pipeline
+> **Large Corpora & Optional Prototype Warmup**: For full `129k`-clip corpora (BONES-SEED / T800), build a contiguous mmap sidecar (`--mmap data/g1_mmap`) and optional 4,096-prototype `core_index.json` via `flashmimic-prepare-data core-index`, then pass `--mmap-sidecar`, `--core-index`, and `--clip-blacklist configs/data/g1_flat_blacklist.json` to `flashmimic-train`. See [`docs/DATA_PREPARATION.md`](docs/DATA_PREPARATION.md) for the complete zero-to-one BONES-SEED, LAFAN1, T800 EMR, and GRAIL/demo terrain pipelines.
 
-Because pretrained checkpoints are deferred to a future release, every step from upstream public datasets to verified training/eval/deployment stores runs directly via `flashmimic-prepare-data` (see [`docs/DATA_PREPARATION.md`](docs/DATA_PREPARATION.md)):
+### From-Scratch Data Pipeline Summary
 
-| Step | Command | Output |
+| Pipeline | Command | Output |
 | :--- | :--- | :--- |
-| **G1 BONES-SEED** | `uv run flashmimic-prepare-data build --csv-root <bones/g1/csv> --output data/g1_store --mmap data/g1_mmap` | 50 Hz G1 `.npz` store + `mmap` (applies the 40-keyword filter, canonical stem order, official 50 Hz grid, and drops the 5 `>pi` jump clips; pair with bundled `configs/data/g1_flat_blacklist.json` & `configs/data/g1_actor_split_85_5_10.json`) |
-| **Custom G1 / T800** | `uv run flashmimic-prepare-data from-joints --robot g1\|t800 --input <dir> --output data/custom --mmap data/custom_mmap` | Schema-valid 50 Hz `.npz` store + `mmap` using bundled mesh-free MuJoCo FK |
-| **4,096 Prototypes** | `uv run flashmimic-prepare-data core-index --manifest data/g1_store/manifest.json --mmap data/g1_mmap --blacklist configs/data/g1_flat_blacklist.json --output data/core_index.json` | Deterministic corpus-bound `core_index.json` (with array SHA verification & bound `blacklist_sha256`) ready for fail-closed `--core-index` + `--source-core-sha256` |
-| **LAFAN1 Eval & Pack** | `uv run flashmimic-prepare-data lafan1 --input-dir <lafan1/g1_csvs> --mode both --strict-canonical --mmap --output data/lafan1_g1` | 50 Hz `full-40` (441,120 frames) & `windows-862` (862 × 500 frames) stores for `flashmimic-eval` and `deploy/export_motion_pack.py` (`.bin` for `flashmimic-sim2sim` & Viser) |
-| **EngineAI T800 EMR** | `uv run flashmimic-prepare-data retarget-t800 --manifest data/bones_paired_for_t800/manifest.json --config configs/retarget/smplx_to_t800_emr.json --mmap --output data/t800_store` | 50 Hz T800 25-DoF store in `(num_frames, id)` order via unmodified upstream `Beat-in-our-hearts/EMR` (`>=0.2.7`, incl. `0.2.10+`) + isolated sharding (`merge-t800-shards`) + bundled `configs/data/t800_blacklist.json` |
-| **Synthetic Terrain** | `uv run flashmimic-prepare-data terrain-demo --output data/demo_terrain.npz --num-scenes 16` | Verified `<=12-box` `TerrainPack` `.npz` (stairs, platforms, stepping blocks, flat pads) for `configs/g1_terrain.yaml --terrain-pack` |
+| **G1 BONES-SEED** | `uv run flashmimic-prepare-data build --csv-root <bones/g1/csv> --output data/g1_store --mmap data/g1_mmap` | 50 Hz G1 `.npz` store + `mmap` (40-keyword filter, canonical stem order, official 50 Hz grid, 5 `>pi` jump drops; pair with `configs/data/g1_flat_blacklist.json`) |
+| **Custom G1 / T800** | `uv run flashmimic-prepare-data from-joints --robot g1\|t800 --input <dir> --output data/custom` | Schema-valid 50 Hz `.npz` store via bundled mesh-free MuJoCo FK (add `--mmap` for >5,000 clips) |
+| **4,096 Prototypes** | `uv run flashmimic-prepare-data core-index --manifest data/g1_store/manifest.json --mmap data/g1_mmap --blacklist configs/data/g1_flat_blacklist.json --output data/core_index.json` | Deterministic prototype `core_index.json` for `PrototypeCriticalSampling` |
+| **LAFAN1 Eval & Pack** | `uv run flashmimic-prepare-data lafan1 --input-dir <lafan1/g1_csvs> --mode both --strict-canonical --mmap --output data/lafan1_g1` | 50 Hz `full-40` (441,120 frames) & `windows-862` (862 × 500 frames) for `flashmimic-eval` & `deploy/export_motion_pack.py` |
+| **EngineAI T800 EMR** | `uv run flashmimic-prepare-data retarget-t800 --manifest data/bones_paired_for_t800/manifest.json --config configs/retarget/smplx_to_t800_emr.json --mmap --output data/t800_store` | 50 Hz T800 25-DoF store via unmodified upstream `Beat-in-our-hearts/EMR` (`>=0.2.7`) + `merge-t800-shards` + `configs/data/t800_blacklist.json` |
+| **Synthetic Terrain** | `uv run flashmimic-prepare-data terrain-demo --output data/demo_terrain.npz --num-scenes 16` | Verified `<=12-box` `TerrainPack` `.npz` (`configs/g1_terrain.yaml --terrain-pack data/demo_terrain.npz` auto-enables terrain training) |
 
-Configure external meshes and prepared motion stores (bundled pure-ID blacklists ship in `configs/data/g1_flat_blacklist.json` [`9e600d82...`] and `configs/data/t800_blacklist.json` [`50fbe11e...`]; use `--allow-uniform-fallback` if training without a prototype core index):
+### Available Presets
 
-```bash
-export FLASHMIMIC_G1_MESH_DIR=/path/to/unitree_g1_meshes          # contains pelvis.STL and *.STL
-export FLASHMIMIC_T800_MESH_DIR=/path/to/t800/meshes              # optional: *.obj (with sibling /path/to/t800/texture/*.png)
-export FLASHMIMIC_MOTION_MANIFEST=/path/to/motions/manifest.json
-export FLASHMIMIC_GLOBAL_MMAP_SIDECAR=/path/to/motion_mmap_sidecar
-export FLASHMIMIC_CORE_INDEX=/path/to/core_index.json             # JSON: {"eligible": [...], "core": [...]}
-export FLASHMIMIC_SOURCE_CORE_SHA256="$(shasum -a 256 "$FLASHMIMIC_CORE_INDEX" | awk '{print $1}')"
-```
+All G1 derivative presets inherit from [`configs/g1_default.yaml`](configs/g1_default.yaml) via `base_config: g1_default.yaml`:
+- [`configs/g1_default.yaml`](configs/g1_default.yaml) — Default **Unitree G1 (29-DoF)** (`1× H200`, `90 min` / `230,850` schedule, EMA)
+- [`configs/g1_robust.yaml`](configs/g1_robust.yaml) — **`+Strong-DR`** (`1× H200`, `90 min` / `230,850`, EMA)
+- [`configs/g1_real.yaml`](configs/g1_real.yaml) — **`FlashMimic-Real`** hardware-deployment DR preset (`1× H200`, `180 min` / `461,700`, EMA)
+- [`configs/g1_terrain.yaml`](configs/g1_terrain.yaml) — **`FlashMimic-Terrain`** (`90 min` / `218,700`, `mjwarp_nconmax=96`; defaults OFF, auto-activates when `--terrain-pack <path.npz>` is passed)
+- [`configs/g1_rtx5090_32gb.yaml`](configs/g1_rtx5090_32gb.yaml) & [`configs/g1_rtx4090_24gb.yaml`](configs/g1_rtx4090_24gb.yaml) — Single-GPU consumer presets (`cpu_pinned` UVA, `>= 64 GiB` host RAM)
+- [`configs/g1_l40s_45gb.yaml`](configs/g1_l40s_45gb.yaml) & [`configs/g1_rtx4090_48gb.yaml`](configs/g1_rtx4090_48gb.yaml) — Workstation templates (`cpu_pinned` UVA, `>= 96 GiB` host RAM, `230,850` updates)
+- [`configs/t800_default.yaml`](configs/t800_default.yaml) — **EngineAI T800 (25-DoF)** default recipe (`1× H200`, `90 min` / `261,000`, EMA)
 
-### 2. Validate, Train & Evaluate (`uv run` or activated `.venv`)
-
-```bash
-# 0-GPU runnable config validation (strict fail-closed unless --core-index or --allow-uniform-fallback is passed)
-uv run flashmimic-train \
-  --config configs/g1_default.yaml \
-  --core-index "$FLASHMIMIC_CORE_INDEX" \
-  --source-core-sha256 "$FLASHMIMIC_SOURCE_CORE_SHA256" \
-  --output-dir runs/g1_default \
-  --validate-only
-
-# Launch single-GPU training on UniLab TorchEnv Direct (use --backend native for standalone TrainingEngine)
-uv run flashmimic-train \
-  --config configs/g1_default.yaml \
-  --motion-manifest "$FLASHMIMIC_MOTION_MANIFEST" \
-  --mmap-sidecar "$FLASHMIMIC_GLOBAL_MMAP_SIDECAR" \
-  --core-index "$FLASHMIMIC_CORE_INDEX" \
-  --source-core-sha256 "$FLASHMIMIC_SOURCE_CORE_SHA256" \
-  --output-dir runs/g1_default
-
-# Single-GPU consumer training (e.g., 32 GB RTX 5090 with host-pinned UVA; >= 64 GiB host RAM minimum)
-uv run flashmimic-train \
-  --config configs/g1_rtx5090_32gb.yaml \
-  --motion-manifest "$FLASHMIMIC_MOTION_MANIFEST" \
-  --mmap-sidecar "$FLASHMIMIC_GLOBAL_MMAP_SIDECAR" \
-  --core-index "$FLASHMIMIC_CORE_INDEX" \
-  --source-core-sha256 "$FLASHMIMIC_SOURCE_CORE_SHA256" \
-  --output-dir runs/g1_rtx5090_32gb
-
-# Explicitly opt into failure-bin + coverage sampling on custom corpora without a prototype core index
-unset FLASHMIMIC_CORE_INDEX FLASHMIMIC_SOURCE_CORE_SHA256
-uv run flashmimic-train \
-  --config configs/g1_default.yaml \
-  --motion-manifest "$FLASHMIMIC_MOTION_MANIFEST" \
-  --mmap-sidecar "$FLASHMIMIC_GLOBAL_MMAP_SIDECAR" \
-  --allow-uniform-fallback \
-  --output-dir runs/g1_default_uniform
-
-# Evaluate a trained actor checkpoint (auto-selects CUDA MJWarp or native CPU MuJoCo)
-uv run flashmimic-eval --checkpoint runs/g1_default/actor_ema.pt --manifest "$FLASHMIMIC_MOTION_MANIFEST" --protocol supermimic --output-dir evals/g1_default
-```
-
-Available presets:
-- [`configs/g1_default.yaml`](configs/g1_default.yaml) — Default **Unitree G1 (29-DoF)** **FlashMimic** preset (`1× H200`, `90 min` wall-clock / `230,850` schedule horizon, EMA)
-- [`configs/g1_robust.yaml`](configs/g1_robust.yaml) — **Unitree G1 (29-DoF)** **`+Strong-DR`** preset (`1× H200`, `90 min` wall-clock / `230,850` schedule horizon, EMA)
-- [`configs/g1_real.yaml`](configs/g1_real.yaml) — **Unitree G1 (29-DoF)** **`FlashMimic-Real`** hardware-deployment DR preset (`1× H200`, `180 min` wall-clock / `461,700` schedule horizon, EMA; pairs the hardware-DR & decoder contract with the finalized training stack)
-- [`configs/g1_terrain.yaml`](configs/g1_terrain.yaml) — **Unitree G1 (29-DoF)** **FlashMimic-Terrain** 12-box template (`90 min` wall-clock / `218,700` schedule horizon, `mjwarp_nconmax=96`, default OFF; pass external terrain pack via `--terrain-pack`)
-- [`configs/g1_l40s_45gb.yaml`](configs/g1_l40s_45gb.yaml) — Unmeasured **NVIDIA L40S (45 GiB)** workstation template (`cpu_pinned` UVA, `>= 96 GiB` host RAM recommended, `230,850`-update horizon, `~4–4.5 h` expected; no paper Table 1 row)
-- [`configs/g1_rtx5090_32gb.yaml`](configs/g1_rtx5090_32gb.yaml) — Single-GPU **RTX 5090 (32 GB)** preset (`cpu_pinned` UVA, `>= 64 GiB` host RAM minimum, `180 min` wall-clock / `226,800` settled schedule horizon, EMA `4,912`)
-- [`configs/g1_rtx4090_24gb.yaml`](configs/g1_rtx4090_24gb.yaml) — Single-GPU **RTX 4090 (24 GB)** preset (`cpu_pinned` UVA, `>= 64 GiB` host RAM minimum, `90 min` wall-clock / `74,250` settled schedule horizon, EMA `1,608`, `1.35 ms` CPU; settled extended `267,840`-update run `6.11 h`, `94.72%` Strict, `1.14 ms` CPU)
-- [`configs/g1_rtx4090_48gb.yaml`](configs/g1_rtx4090_48gb.yaml) — Unmeasured **RTX 4090 (48 GB)** workstation template (`cpu_pinned` UVA, `>= 96 GiB` host RAM recommended, `230,850`-update horizon, `~4–4.5 h` expected)
-- [`configs/t800_default.yaml`](configs/t800_default.yaml) — **EngineAI T800 (25-DoF)** default recipe via `RobotSpec` (`1× H200`, `90 min` wall-clock / `261,000` schedule horizon, EMA)
-
-Minimal 0-GPU validation commands for **`FlashMimic-Real`**, **`FlashMimic-Terrain`**, and **`EngineAI T800`**:
+0-GPU config validation examples:
 
 ```bash
-uv run flashmimic-train --config configs/g1_real.yaml --allow-uniform-fallback --output-dir runs/g1_real --validate-only
-uv run flashmimic-train --config configs/g1_terrain.yaml --allow-uniform-fallback --output-dir runs/g1_terrain --validate-only
-uv run flashmimic-train --config configs/t800_default.yaml --allow-uniform-fallback --output-dir runs/t800_default --validate-only
+uv run flashmimic-train --config configs/g1_default.yaml --output-dir runs/g1_default --validate-only
+uv run flashmimic-train --config configs/g1_terrain.yaml --terrain-pack data/demo_terrain.npz --output-dir runs/g1_terrain --validate-only
+uv run flashmimic-train --config configs/t800_default.yaml --output-dir runs/t800_default --validate-only
 ```
 
-### 3. Agent Skill (`.agents/skills/flashmimic/`)
-
-FlashMimic ships a self-contained agent skill in [`.agents/skills/flashmimic/`](.agents/skills/flashmimic/SKILL.md) covering 0-GPU preflight checks, multi-robot porting, terrain co-training, single-GPU consumer scaling, off-policy tuning, negative results, and evaluation integrity.
-
-```bash
-python3 .agents/skills/flashmimic/scripts/check_contract.py config configs/g1_default.yaml \
-  --base-config configs/base.yaml \
-  --allow-uniform-fallback \
-  --require-runnable
-
-python3 .agents/skills/flashmimic/scripts/check_contract.py mjcf src/flashmimic/assets/g1/scene_flashmimic.xml \
-  --foot-bodies left_ankle_roll_link,right_ankle_roll_link \
-  --support-bodies pelvis,left_ankle_roll_link,torso_link
-
-python3 .agents/skills/flashmimic/scripts/check_eval.py /path/to/eval_summary.json --require-pd-aligned
-```
-
-### 4. `FlashMimic-Real`: Export ONNX, Verify Sim2Sim & Pre-Deployment Checks
+### `FlashMimic-Real`: Export ONNX, CPU Sim2Sim & Interactive Viser Viewer
 
 ```bash
 uv run flashmimic-export --checkpoint runs/g1_default/actor_ema.pt --output-dir bundles/g1_default
 uv run python deploy/export_motion_pack.py \
-  --source-manifest /path/to/lafan_manifest.json \
+  --source-manifest data/lafan1_g1/windows862/manifest.json \
   --run-config runs/g1_default/config.json \
   --output-dir bundles/g1_default/motions
 uv run flashmimic-sim2sim \
@@ -215,7 +151,7 @@ uv run flashmimic-sim2sim \
   --mesh-dir "$FLASHMIMIC_G1_MESH_DIR" \
   --output-dir bundles/g1_default/sim2sim_report
 
-# Optional pure-CPU interactive Viser browser viewer (reuses the exact Sim2Sim stepping core)
+# Optional pure-CPU interactive Viser browser viewer (reuses deploy/sim2sim_core.py)
 uv sync --extra viewer
 uv run python deploy/sim2sim_viser.py \
   --onnx bundles/g1_default/exported/policy.onnx \
@@ -224,13 +160,24 @@ uv run python deploy/sim2sim_viser.py \
   --mesh-dir "$FLASHMIMIC_G1_MESH_DIR" \
   --host 127.0.0.1 --port 8080
 
-# Offline deploy.yaml sanity & Mode 5 safety summary check (warn-not-block; mirrors State_FlashMimic.cpp)
-uv run python deploy/flashmimic_contract.py --verify-deploy-yaml deploy/unitree_rl_lab/config/deploy_flashmimic_template.yaml
+# Offline deploy.yaml safety check & C++17 unit tests
 uv run python deploy/flashmimic_contract.py --verify-deploy-yaml bundles/g1_default/params/deploy.yaml
 make cpp-test
 ```
 
 See [docs/DEPLOYMENT_G1.md](docs/DEPLOYMENT_G1.md) and [deploy/unitree_rl_lab/INTEGRATION.md](deploy/unitree_rl_lab/INTEGRATION.md) for C++17 deployment and preflight details.
+
+### Advanced Verification & Agent Skill (`.agents/skills/flashmimic/`)
+
+For 0-GPU MJCF contact audits, mirror-symmetry checks, and optional paper-evaluation integrity checks, see [`.agents/skills/flashmimic/SKILL.md`](.agents/skills/flashmimic/SKILL.md):
+
+```bash
+python3 .agents/skills/flashmimic/scripts/check_contract.py config configs/g1_default.yaml --require-runnable
+python3 .agents/skills/flashmimic/scripts/check_contract.py mjcf src/flashmimic/assets/g1/scene_flashmimic.xml \
+  --foot-bodies left_ankle_roll_link,right_ankle_roll_link \
+  --support-bodies pelvis,left_ankle_roll_link,torso_link
+python3 .agents/skills/flashmimic/scripts/check_eval.py /path/to/eval_summary.json --require-pd-aligned
+```
 
 ---
 

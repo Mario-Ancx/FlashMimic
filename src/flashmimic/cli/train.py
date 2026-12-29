@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 
 from flashmimic import __version__ as _FLASHMIMIC_VERSION
-from flashmimic.config import DEFAULT_RECIPE_NAME, load_config
+from flashmimic.config import DEFAULT_RECIPE_NAME, enable_terrain_config, load_config
 from flashmimic.runtime import ensure_cuda_home_for_torch
 from flashmimic.utils import atomic_json
 from flashmimic.engine.runner import AssetSpec, run_training, validate_training_config
@@ -69,37 +69,20 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help=(
-            "Path to training-set prototype index JSON ({'eligible': [...], 'core': [...]}) "
-            "verified against source_core_sha256 (or set FLASHMIMIC_CORE_INDEX)"
+            "Optional path to training-set prototype index JSON ({'eligible': [...], 'core': [...]}) "
+            "(or set FLASHMIMIC_CORE_INDEX; when omitted, falls back cleanly to Sampling)"
         ),
     )
     p.add_argument(
         "--source-core-sha256",
         type=str,
         default=None,
-        help=(
-            "Optional expected SHA-256 hex digest for a custom --core-index file "
-            "(or set FLASHMIMIC_SOURCE_CORE_SHA256; overrides the preset's built-in "
-            "source_core_sha256 while preserving strict verification)"
-        ),
-    )
-    p.add_argument(
-        "--expected-eligible-sha256",
-        type=str,
-        default=None,
-        help=(
-            "Optional extra integrity SHA-256 hex digest of JSON-serialized core_index['eligible'] "
-            "(does not substitute for corpus order binding via manifest source_clip_id, core_index "
-            "'clip_ids', or core_index 'manifest_sha256')"
-        ),
+        help="Optional expected SHA-256 hex digest for --core-index (verified only when explicitly set)",
     )
     p.add_argument(
         "--allow-uniform-fallback",
         action="store_true",
-        help=(
-            "Explicitly opt into downgrading from prototype warmup to failure-bin + "
-            "inverse-sqrt coverage Sampling when source_core_index is null/unset"
-        ),
+        help="Deprecated no-op: omitting --core-index now automatically falls back to Sampling.",
     )
     p.add_argument(
         "--terrain-pack",
@@ -213,7 +196,9 @@ def _resolve_motion_store_dir(
     if candidate is not None:
         return Path(candidate).expanduser().resolve()
     if motion_manifest is not None:
-        return Path(motion_manifest).expanduser().resolve().parent
+        parent = Path(motion_manifest).expanduser().resolve().parent
+        if (parent / "metadata.json").is_file():
+            return parent
     return None
 
 
@@ -410,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        if cfg_dict["flashmimic"].get("terrain_enabled") is not True:
+            enable_terrain_config(cfg_dict, slots=int(terrain_pack_summary["num_slots"]))
 
     try:
         with warnings.catch_warnings(record=True) as caught_warnings:
@@ -419,20 +406,15 @@ def main(argv: list[str] | None = None) -> int:
                 core_index=args.core_index,
                 seed=args.seed,
                 progress_clock=args.progress_clock,
-                require_core_index=True,
-                allow_uniform_fallback=bool(args.allow_uniform_fallback),
+                require_core_index=False,
+                allow_uniform_fallback=True,
                 verify_paths=True,
+                require_core_sha256=False,
                 require_runnable=True,
                 allow_env_overrides=True,
             )
     except (ValueError, FileNotFoundError) as exc:
-        print(
-            f"ERROR: Invalid FlashMimic training configuration: {exc}\n"
-            "HINT: Pass --core-index /path/to/core_index.json (or set FLASHMIMIC_CORE_INDEX) "
-            "with a prototype index JSON matching source_core_sha256, or pass "
-            "--allow-uniform-fallback to run with failure-bin + coverage Sampling.",
-            file=sys.stderr,
-        )
+        print(f"ERROR: Invalid FlashMimic training configuration: {exc}", file=sys.stderr)
         return 2
 
     for w in caught_warnings:
@@ -509,7 +491,6 @@ def main(argv: list[str] | None = None) -> int:
         motion_store_dir=motion_store_dir,
         motion_manifest_path=motion_manifest,
         terrain_pack=terrain_pack_path,
-        expected_eligible_sha256=args.expected_eligible_sha256,
         use_cuda_graph=not bool(args.no_cuda_graph),
     )
     try:
