@@ -236,9 +236,22 @@ def test_sim2sim_editable_deploy_yaml_lookahead_check_and_zero_trust_imports(tmp
     bundle = tmp_path / "bundle"
     assert cli_export.main(["--checkpoint", str(ckpt), "--output-dir", str(bundle), "--verify-samples", "4"]) == 0
 
-    # 2. Edit deploy.yaml directly (disable bad_orientation_limit_rad) — MUST NOT crash on export_report.json SHA!
+    # 2. Verify default export disables clamp/torque guard while keeping orientation guard ON, and opt-in flags work.
     deploy_yaml = bundle / "params/deploy.yaml"
     doc = yaml.safe_load(deploy_yaml.read_text(encoding="utf-8"))
+    assert doc["flashmimic_decoder"]["safety"]["enable_joint_limit_clamp"] is False
+    assert doc["flashmimic_decoder"]["safety"]["enable_torque_guard"] is False
+    assert doc["flashmimic_decoder"]["safety"]["bad_orientation_limit_rad"] == 1.0
+    bundle_opt = tmp_path / "bundle_opt"
+    assert cli_export.main([
+        "--checkpoint", str(ckpt), "--output-dir", str(bundle_opt), "--verify-samples", "2",
+        "--enable-joint-limit-clamp", "--enable-torque-guard",
+    ]) == 0
+    doc_opt = yaml.safe_load((bundle_opt / "params/deploy.yaml").read_text(encoding="utf-8"))
+    assert doc_opt["flashmimic_decoder"]["safety"]["enable_joint_limit_clamp"] is True
+    assert doc_opt["flashmimic_decoder"]["safety"]["enable_torque_guard"] is True
+
+    # Edit deploy.yaml directly (disable bad_orientation_limit_rad) — MUST NOT crash on export_report.json SHA!
     doc["flashmimic_decoder"]["safety"]["bad_orientation_limit_rad"] = 0.0
     deploy_yaml.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
