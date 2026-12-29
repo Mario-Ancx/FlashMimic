@@ -173,10 +173,21 @@ def validate_core_index_file(
                 f"source_core_index 'clip_ids' must be a list of {len(eligible)} unique non-empty strings: {idx_path}"
             )
 
-    doc_manifest_sha = doc.get("manifest_sha256")
-    if doc_manifest_sha is not None:
-        if not isinstance(doc_manifest_sha, str) or not _SHA256_RE.match(doc_manifest_sha.strip().lower()):
+    raw_manifest_sha256 = doc.get("manifest_sha256")
+    raw_manifest_legacy = doc.get("manifest")
+    if raw_manifest_sha256 is not None:
+        if not isinstance(raw_manifest_sha256, str) or not _SHA256_RE.match(raw_manifest_sha256.strip().lower()):
             raise ValueError(f"source_core_index 'manifest_sha256' has invalid SHA-256 format: {idx_path}")
+    if raw_manifest_legacy is not None:
+        if not isinstance(raw_manifest_legacy, str) or not _SHA256_RE.match(raw_manifest_legacy.strip().lower()):
+            raise ValueError(f"source_core_index 'manifest' has invalid SHA-256 format: {idx_path}")
+    if raw_manifest_sha256 is not None and raw_manifest_legacy is not None:
+        if raw_manifest_sha256.strip().lower() != raw_manifest_legacy.strip().lower():
+            raise ValueError(
+                f"source_core_index conflicting 'manifest_sha256' ({raw_manifest_sha256.strip().lower()}) "
+                f"vs 'manifest' ({raw_manifest_legacy.strip().lower()}): {idx_path}"
+            )
+    doc_manifest_sha = raw_manifest_sha256 if raw_manifest_sha256 is not None else raw_manifest_legacy
 
     # Independently check EVERY available corpus-order proof (no short-circuiting so dual-evidence conflicts always fail!).
     corpus_proof_verified = False
@@ -204,7 +215,7 @@ def validate_core_index_file(
             raise ValueError(f"Invalid expected_manifest_sha256 format: {expected_manifest_sha256!r}")
         if doc_manifest_sha.strip().lower() != exp_msha:
             raise ValueError(
-                f"source_core_index 'manifest_sha256' ({doc_manifest_sha.strip().lower()}) "
+                f"source_core_index 'manifest_sha256'/'manifest' ({doc_manifest_sha.strip().lower()}) "
                 f"does not match training manifest SHA-256 ({exp_msha}): {idx_path}"
             )
         corpus_proof_verified = True
@@ -213,7 +224,7 @@ def validate_core_index_file(
         raise ValueError(
             f"Binding source_core_index ({idx_path}) to a training corpus requires corpus-bound order proof "
             "(assets.corpus_clip_ids, integer source_clip_id entries in manifest.json, matching string 'clip_ids' "
-            "in core_index.json, or matching 'manifest_sha256' in core_index.json); "
+            "in core_index.json, or matching 'manifest_sha256'/'manifest' in core_index.json); "
             "monotonic IDs alone do not prove corpus alignment and a self-derived expected_eligible_sha256 "
             "cannot substitute for corpus-bound order proof."
         )
@@ -1599,6 +1610,76 @@ def _validate_assets_before_world(resolved: ResolvedConfig, assets: AssetSpec) -
             )
 
 
+def _resolve_core_eligible_drop_ids(
+    resolved: ResolvedConfig,
+    manifest_path: Path | str,
+) -> tuple[list[int] | None, list[int] | None]:
+    """Return ``(drop_ids, eligible)`` when a manifest-bound core_index selects a strict sorted subset of manifest clips."""
+    if resolved.terrain_enabled or resolved.sampler_fallback or resolved.source_core_index is None:
+        return None, None
+    mpath = Path(manifest_path).expanduser().resolve()
+    if not mpath.is_file():
+        return None, None
+    manifest_raw = mpath.read_bytes()
+    manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
+    manifest_doc = json.loads(manifest_raw.decode("utf-8"))
+    clips = manifest_doc.get("clips") if isinstance(manifest_doc, Mapping) else None
+    if not isinstance(clips, list) or not clips:
+        return None, None
+    num_manifest_clips = len(clips)
+
+    idx_path = Path(resolved.source_core_index).expanduser().resolve()
+    if not idx_path.is_file():
+        return None, None
+    raw_idx = idx_path.read_bytes()
+    if resolved.source_core_sha256 is not None:
+        exp_sha = resolved.source_core_sha256.strip().lower()
+        actual_sha = hashlib.sha256(raw_idx).hexdigest()
+        if actual_sha != exp_sha:
+            raise ValueError(
+                f"source_core_index SHA256 mismatch for {idx_path}: expected {exp_sha}, got {actual_sha}"
+            )
+    doc = json.loads(raw_idx.decode("utf-8"))
+    if not isinstance(doc, Mapping):
+        return None, None
+    raw_msha256 = doc.get("manifest_sha256")
+    raw_mlegacy = doc.get("manifest")
+    if raw_msha256 is not None and (not isinstance(raw_msha256, str) or not _SHA256_RE.match(raw_msha256.strip().lower())):
+        raise ValueError(f"source_core_index 'manifest_sha256' has invalid SHA-256 format: {idx_path}")
+    if raw_mlegacy is not None and (not isinstance(raw_mlegacy, str) or not _SHA256_RE.match(raw_mlegacy.strip().lower())):
+        raise ValueError(f"source_core_index 'manifest' has invalid SHA-256 format: {idx_path}")
+    if raw_msha256 is not None and raw_mlegacy is not None:
+        if raw_msha256.strip().lower() != raw_mlegacy.strip().lower():
+            raise ValueError(
+                f"source_core_index conflicting 'manifest_sha256' ({raw_msha256.strip().lower()}) "
+                f"vs 'manifest' ({raw_mlegacy.strip().lower()}): {idx_path}"
+            )
+    doc_msha = raw_msha256 if raw_msha256 is not None else raw_mlegacy
+    if doc_msha is None or doc_msha.strip().lower() != manifest_sha:
+        return None, None
+
+    eligible = doc.get("eligible")
+    if not isinstance(eligible, list) or len(eligible) == 0 or len(eligible) == num_manifest_clips:
+        return None, None
+    if any(isinstance(x, bool) or not isinstance(x, int) for x in eligible):
+        raise ValueError(f"source_core_index 'eligible' must be a non-empty list of ints: {idx_path}")
+    if len(eligible) > num_manifest_clips:
+        raise ValueError(
+            f"source_core_index eligible count ({len(eligible)}) exceeds manifest clip count ({num_manifest_clips}): {idx_path}"
+        )
+    if any(x < 0 or x >= num_manifest_clips for x in eligible):
+        raise ValueError(
+            f"source_core_index 'eligible' contains indices outside [0, {num_manifest_clips}): {idx_path}"
+        )
+    if any(b <= a for a, b in zip(eligible, eligible[1:])):
+        raise ValueError(
+            f"source_core_index 'eligible' subset must be strictly increasing without duplicates: {idx_path}"
+        )
+    elig_set = set(eligible)
+    drop_ids = [i for i in range(num_manifest_clips) if i not in elig_set]
+    return drop_ids, list(eligible)
+
+
 def _resolve_assets_motion(
     resolved: ResolvedConfig, assets: AssetSpec, device: str
 ) -> tuple[Any, np.ndarray, Sequence[int] | None]:
@@ -1609,6 +1690,7 @@ def _resolve_assets_motion(
     target_dev = torch.device(device)
     use_cpu_pinned = resolved.motion_table_storage == "cpu_pinned" and target_dev.type == "cuda"
     load_device = torch.device("cpu") if use_cpu_pinned else target_dev
+    eligible_subset: list[int] | None = None
     if assets.motion_ref is not None and assets.motion_ends is not None:
         raw_ref = assets.motion_ref
         if raw_ref.device == load_device and raw_ref.dtype == torch.float32 and raw_ref.is_contiguous():
@@ -1617,10 +1699,15 @@ def _resolve_assets_motion(
             ref = raw_ref.to(device=load_device, dtype=torch.float32).contiguous()
         ends = np.asarray(assets.motion_ends, dtype=np.int64)
     elif assets.motion_store_dir is not None and assets.motion_manifest_path is not None:
+        drop_ids, eligible_subset = _resolve_core_eligible_drop_ids(resolved, assets.motion_manifest_path)
         # Leave host tables unpinned here; Engine owns in-place cudaHostRegister(Mapped)
         # so a single 42.49 GiB host buffer is allocated and registered once.
         ref, ends = load_store_tensor(
-            assets.motion_store_dir, assets.motion_manifest_path, spec=resolved.robot_spec, device=load_device
+            assets.motion_store_dir,
+            assets.motion_manifest_path,
+            spec=resolved.robot_spec,
+            device=load_device,
+            exclude_clip_ids=drop_ids,
         )
     else:
         raise ValueError(
@@ -1628,6 +1715,8 @@ def _resolve_assets_motion(
         )
     # Extract & cross-check clip-ID order on BOTH tensor and store asset entry paths.
     manifest_ids = _extract_manifest_clip_ids(assets.motion_manifest_path) if assets.motion_manifest_path is not None else None
+    if manifest_ids is not None and eligible_subset is not None:
+        manifest_ids = [manifest_ids[i] for i in eligible_subset]
     explicit_ids = [int(x) for x in assets.corpus_clip_ids] if assets.corpus_clip_ids is not None else None
     if explicit_ids is not None and manifest_ids is not None and explicit_ids != manifest_ids:
         raise ValueError(
@@ -1803,6 +1892,10 @@ def _build_verified_sampler(
     frozen_mode = resolved.schedule_config.sampler_schedule_mode or "standard"
     # Always keep manifest clip names and SHA-256 even when integer corpus_clip_ids exist so dual-evidence conflicts fail closed.
     manifest_names = _extract_manifest_clip_names(assets.motion_manifest_path)
+    if manifest_names is not None and assets.motion_manifest_path is not None and len(manifest_names) != len(ends):
+        _, eligible_subset = _resolve_core_eligible_drop_ids(resolved, assets.motion_manifest_path)
+        if eligible_subset is not None and len(eligible_subset) == len(ends):
+            manifest_names = [manifest_names[i] for i in eligible_subset]
     manifest_sha256: str | None = None
     if assets.motion_manifest_path is not None:
         mpath = Path(assets.motion_manifest_path).expanduser()
@@ -2132,6 +2225,7 @@ class TrainingRunner:
         collapse_min_env_steps: int = 200,
         collapse_min_mean_length: float = 2.0, max_zero_progress_calls: int = 1024, max_actor_skip_streak: int | None = 200,
         on_log: Callable[[dict[str, Any]], None] | None = None,
+        on_start: Callable[[dict[str, Any]], None] | None = None,
         on_swa_snapshot: Callable[[dict[str, Any], Any], Any] | None = None,
     ) -> None:
         if resolved.core_index_status == "missing_unverified":
@@ -2199,6 +2293,7 @@ class TrainingRunner:
         self.max_zero_progress_calls = _req_pos_int("max_zero_progress_calls", max_zero_progress_calls)
         self.max_actor_skip_streak = None if max_actor_skip_streak is None else _req_nonneg_int("max_actor_skip_streak", max_actor_skip_streak)
         self._on_log = on_log
+        self._on_start = on_start
         self._on_swa_snapshot = on_swa_snapshot
 
     def close(self) -> None:
@@ -2313,6 +2408,31 @@ class TrainingRunner:
     ) -> RunResult:
         cur_state = self.scheduler.apply(0.0, world=world)
         total_calls = 0
+
+        sampler_obj = getattr(world, "sampler", None)
+        active_clips = getattr(sampler_obj, "num_active_clips", None)
+        excluded_clips = getattr(sampler_obj, "num_excluded_clips", None)
+        total_clips = getattr(sampler_obj, "num_total_clips", None)
+        if active_clips is None and hasattr(sampler_obj, "flat_sampler"):
+            fs = sampler_obj.flat_sampler
+            active_clips = getattr(fs, "num_active_clips", None)
+            excluded_clips = getattr(fs, "num_excluded_clips", None)
+            total_clips = getattr(fs, "num_total_clips", None)
+        if self._on_start is not None:
+            self._on_start(
+                {
+                    "sampler": None if sampler_obj is None else type(sampler_obj).__name__,
+                    "active_clips": active_clips,
+                    "excluded_clips": excluded_clips,
+                    "total_clips": total_clips,
+                    "num_envs": self.resolved.num_envs,
+                    "batch_size": self.resolved.batch_size,
+                    "schedule_steps": self.resolved.schedule_config.total_updates,
+                    "progress_clock": self.resolved.schedule_config.progress_clock,
+                    "horizon_seconds": self.resolved.schedule_config.horizon_seconds,
+                    "motion_table_storage": self.resolved.motion_table_storage,
+                }
+            )
 
         # Device-side zero-sync per-lane episode accumulators (supports k > 1 via sub-step proxy).
         ep_counter = None
@@ -2518,7 +2638,15 @@ class TrainingRunner:
                     entropy_phase="post_step",
                 )
                 curriculum_history.append(cur_state.to_dict())
-                row: dict[str, Any] = {**snap.to_dict(), "acc_weight": cur_state.acc_weight, "delay_prob": cur_state.delay_prob, "terrain_prob": cur_state.terrain_prob, "live_verified": live_obs}
+                row: dict[str, Any] = {
+                    **snap.to_dict(),
+                    "acc_weight": cur_state.acc_weight,
+                    "delay_prob": cur_state.delay_prob,
+                    "terrain_prob": cur_state.terrain_prob,
+                    "active_clips": active_clips,
+                    "excluded_clips": excluded_clips,
+                    "live_verified": live_obs,
+                }
                 if learner is not None and hasattr(learner, "actor_skip_stats"):
                     s_streak, s_total = learner.actor_skip_stats()
                     row["actor_skip_streak"], row["actor_skipped_total"] = int(s_streak), int(s_total)
@@ -2791,6 +2919,7 @@ def run_training(
     output_dir: Path | str | None = None,
     log_interval_env_steps: int = 50,
     on_log: Callable[[dict[str, Any]], None] | None = None,
+    on_start: Callable[[dict[str, Any]], None] | None = None,
     on_swa_snapshot: Callable[[dict[str, Any], Any], Any] | None = None,
 ) -> RunResult:
     """Public top-level entry point to parse, validate, assemble, and run FlashMimic training."""
@@ -2822,6 +2951,7 @@ def run_training(
         graph_warmup_steps=graph_warmup_steps,
         log_interval_env_steps=log_interval_env_steps,
         on_log=on_log,
+        on_start=on_start,
         on_swa_snapshot=on_swa_snapshot,
     )
     return runner.run(max_env_steps=max_env_steps, max_updates=max_updates, output_dir=output_dir)

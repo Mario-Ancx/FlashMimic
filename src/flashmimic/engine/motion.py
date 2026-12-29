@@ -112,6 +112,7 @@ def _verify_sidecar_receipts(
     manifest_sha: str,
     meta_sha: str,
     meta_fields: dict[str, dict],
+    expected_clip_count: int | None = None,
     receipt_path: Path | str | None = None,
 ) -> None:
     """Bind trusted-receipt.json and verify_receipt.json (when present) to manifest.json and metadata.json."""
@@ -144,6 +145,13 @@ def _verify_sidecar_receipts(
                 raise ValueError(
                     f"trusted-receipt.json field_sha256[{k!r}] mismatch for {trusted_path}: "
                     f"receipt has {fsha!r}, metadata has {msha}"
+                )
+        tr_val = tr.get("validation")
+        if expected_clip_count is not None and isinstance(tr_val, dict) and "clips" in tr_val and tr_val["clips"] is not None:
+            tr_clips = tr_val["clips"]
+            if type(tr_clips) is not int or tr_clips != expected_clip_count:
+                raise ValueError(
+                    f"trusted-receipt.json validation.clips ({tr_clips!r}) != manifest clip count ({expected_clip_count}): {trusted_path}"
                 )
 
     receipt_candidates: list[Path] = []
@@ -192,6 +200,13 @@ def _verify_sidecar_receipts(
             if cand is not None and (not _is_sha256_hex(cand) or str(cand).strip().lower() != meta_sha):
                 raise ValueError(
                     f"verify_receipt.json {label} mismatch for {rp}: expected {meta_sha}, got {cand!r}"
+                )
+        rec_val = rec.get("validation")
+        if expected_clip_count is not None and isinstance(rec_val, dict) and "clips" in rec_val and rec_val["clips"] is not None:
+            rv_clips = rec_val["clips"]
+            if type(rv_clips) is not int or rv_clips != expected_clip_count:
+                raise ValueError(
+                    f"verify_receipt.json validation.clips ({rv_clips!r}) != manifest clip count ({expected_clip_count}): {rp}"
                 )
 
 
@@ -274,11 +289,12 @@ def _validate_store_manifest_binding(
     if total <= 0:
         raise ValueError(f"Motion manifest has non-positive total frames ({total}): {manifest}")
 
-    meta_clip_count = meta.get("clip_count")
-    if type(meta_clip_count) is not int or meta_clip_count != len(clips):
-        raise ValueError(
-            f"Motion store clip_count ({meta_clip_count!r}) != manifest clip count ({len(clips)})"
-        )
+    if "clip_count" in meta and meta["clip_count"] is not None:
+        meta_clip_count = meta["clip_count"]
+        if type(meta_clip_count) is not int or meta_clip_count != len(clips):
+            raise ValueError(
+                f"Motion store clip_count ({meta_clip_count!r}) != manifest clip count ({len(clips)})"
+            )
 
     meta_frames = meta.get("frame_count")
     if type(meta_frames) is not int or meta_frames != total:
@@ -371,6 +387,7 @@ def _validate_store_manifest_binding(
         manifest_sha=manifest_sha,
         meta_sha=meta_sha_actual,
         meta_fields=verified_entries,
+        expected_clip_count=len(clips),
         receipt_path=receipt_path,
     )
 

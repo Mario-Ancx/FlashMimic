@@ -5,12 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import warnings
 from pathlib import Path
+from typing import Any
 
 import yaml
 
+from flashmimic import __version__ as _FLASHMIMIC_VERSION
 from flashmimic.config import DEFAULT_RECIPE_NAME, load_config
 from flashmimic.runtime import ensure_cuda_home_for_torch
 from flashmimic.utils import atomic_json
@@ -153,6 +156,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--num-envs", type=int, default=None, help="Override parallel MJWarp environment count")
     p.add_argument("--batch-size", type=int, default=None, help="Override learner minibatch size")
     p.add_argument(
+        "--log-interval",
+        type=int,
+        default=100,
+        help="Environment-step interval between live stdout progress lines and atomic progress.json writes (default: 100)",
+    )
+    p.add_argument(
         "--no-cuda-graph",
         action="store_true",
         help="Disable CUDA Graph capture in the simulation backend (debugging / eager mode)",
@@ -202,8 +211,117 @@ def _resolve_motion_store_dir(
     return None
 
 
+def _detect_git_commit() -> str | None:
+    try:
+        repo_dir = Path(__file__).resolve().parents[3]
+        if not (repo_dir / ".git").exists():
+            return None
+        out = subprocess.check_output(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2.0,
+        ).strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def _cuda_vram_gib() -> tuple[float | None, float | None]:
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None, None
+        alloc = float(torch.cuda.memory_allocated()) / float(1024**3)
+        peak = float(torch.cuda.max_memory_allocated()) / float(1024**3)
+        return round(alloc, 3), round(peak, 3)
+    except Exception:
+        return None, None
+
+
+def _make_cli_progress_callbacks(
+    output_dir: Path,
+    *,
+    backend: str,
+    config_arg: str,
+    resolved: Any,
+    git_commit: str | None,
+):
+    progress_path = output_dir / "progress.json"
+    variant = (resolved.raw_config.get("flashmimic") or {}).get("variant", "custom")
+    schedule_steps = resolved.schedule_config.total_updates
+    clock_mode = resolved.schedule_config.progress_clock
+    horizon_s = resolved.schedule_config.horizon_seconds
+
+    def _on_start(info: dict[str, Any]) -> None:
+        vram_gib, vram_peak_gib = _cuda_vram_gib()
+        payload = {
+            "event": "train_start",
+            "version": _FLASHMIMIC_VERSION,
+            "git_commit": git_commit,
+            "backend": backend,
+            "config": str(config_arg),
+            "variant": variant,
+            "seed": resolved.seed,
+            "vram_gib": vram_gib,
+            "vram_peak_gib": vram_peak_gib,
+            **info,
+        }
+        atomic_json(progress_path, payload)
+        vram_str = f"{vram_gib:.2f}GiB" if vram_gib is not None else "n/a"
+        print(
+            f"[flashmimic-train] READY variant={variant} backend={backend} "
+            f"version={_FLASHMIMIC_VERSION} commit={git_commit or 'none'} seed={resolved.seed} "
+            f"active_clips={info.get('active_clips')} excluded_clips={info.get('excluded_clips')} "
+            f"sampler={info.get('sampler')} clock={clock_mode} schedule_steps={schedule_steps} "
+            f"horizon_s={horizon_s} vram={vram_str}",
+            flush=True,
+        )
+
+    def _on_log(row: dict[str, Any]) -> None:
+        vram_gib, vram_peak_gib = _cuda_vram_gib()
+        payload = {
+            "event": "train_progress",
+            "version": _FLASHMIMIC_VERSION,
+            "git_commit": git_commit,
+            "backend": backend,
+            "variant": variant,
+            "seed": resolved.seed,
+            "vram_gib": vram_gib,
+            "vram_peak_gib": vram_peak_gib,
+            **row,
+        }
+        atomic_json(progress_path, payload)
+        ep_len = row.get("mean_episode_length")
+        ep_str = f"{float(ep_len):.1f}" if ep_len is not None else "n/a"
+        vram_str = f"{vram_gib:.2f}/{vram_peak_gib:.2f}GiB" if vram_gib is not None and vram_peak_gib is not None else "n/a"
+        print(
+            f"[flashmimic-train] t={float(row.get('pure_train_elapsed_s', 0.0)):.1f}s "
+            f"prog={100.0 * float(row.get('progress', 0.0)):.2f}% "
+            f"env_steps={int(row.get('env_steps', 0))} "
+            f"updates={int(row.get('critic_updates', 0))} "
+            f"fps={float(row.get('fps', 0.0)):.1f} "
+            f"ups={float(row.get('ups', 0.0)):.2f} "
+            f"ep_len={ep_str} "
+            f"skips={int(row.get('actor_skip_streak', 0))}/{int(row.get('actor_skipped_total', 0))} "
+            f"active_clips={row.get('active_clips')} "
+            f"vram={vram_str}",
+            flush=True,
+        )
+
+    return _on_start, _on_log
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.log_interval is None or int(args.log_interval) < 1:
+        print(
+            f"ERROR: Invalid configuration: --log-interval must be >= 1, got {args.log_interval!r}.",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.motion_store_dir is not None and args.mmap_sidecar is not None:
         if args.motion_store_dir.expanduser().resolve() != args.mmap_sidecar.expanduser().resolve():
@@ -345,6 +463,21 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: Invalid configuration: {exc}", file=sys.stderr)
         return 2
 
+    git_commit = _detect_git_commit()
+    on_start_cb, on_log_cb = _make_cli_progress_callbacks(
+        effective_output_dir,
+        backend=args.backend,
+        config_arg=args.config,
+        resolved=resolved,
+        git_commit=git_commit,
+    )
+    print(
+        f"[flashmimic-train] STARTING config={args.config} backend={args.backend} "
+        f"version={_FLASHMIMIC_VERSION} commit={git_commit or 'none'} seed={resolved.seed} "
+        f"schedule_steps={resolved.schedule_config.total_updates} "
+        f"clock={resolved.schedule_config.progress_clock} output_dir={effective_output_dir}",
+        flush=True,
+    )
     assets = AssetSpec(
         backend=args.backend,
         xml_path=args.xml_path,
@@ -361,6 +494,9 @@ def main(argv: list[str] | None = None) -> int:
             max_updates=args.max_updates,
             max_env_steps=args.max_env_steps,
             output_dir=effective_output_dir,
+            log_interval_env_steps=int(args.log_interval),
+            on_log=on_log_cb,
+            on_start=on_start_cb,
         )
     except (ValueError, FileNotFoundError) as exc:
         print(f"ERROR: Training launch rejected: {exc}", file=sys.stderr)

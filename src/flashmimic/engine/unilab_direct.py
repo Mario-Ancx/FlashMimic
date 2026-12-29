@@ -26,9 +26,11 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 from typing import Any
 
@@ -584,6 +586,35 @@ class FlashMimicDirectEnv(TorchEnv):
         super().close()
 
 
+def _filter_supported_mjwarp_kwargs(
+    optional_kwargs: dict[str, Any],
+    *,
+    backend_cls: type[Any] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Keep only optional ``MjwarpBackend`` kwargs accepted by the installed ``unisim`` version."""
+    cls = backend_cls
+    if cls is None:
+        try:
+            from unisim.backend.mjwarp.backend import MjwarpBackend
+
+            cls = MjwarpBackend
+        except Exception:
+            return dict(optional_kwargs), []
+    try:
+        params = set(inspect.signature(cls.__init__).parameters.keys())
+    except (TypeError, ValueError):
+        return dict(optional_kwargs), []
+    supported: dict[str, Any] = {}
+    skipped: list[str] = []
+    for key, val in optional_kwargs.items():
+        bare = key[len("mjwarp_") :] if key.startswith("mjwarp_") else key
+        if key in params or bare in params:
+            supported[key] = val
+        else:
+            skipped.append(key)
+    return supported, skipped
+
+
 def make_direct_env(
     cfg: FlashMimicDirectEnvCfg,
     *,
@@ -634,6 +665,18 @@ def make_direct_env(
         if cfg.mjwarp_njmax is not None
         else int(run_cfg["env"].get("mjwarp_njmax", 384))
     )
+    optional_backend_kwargs: dict[str, Any] = {
+        "mjwarp_overflow_check_interval": 0,
+        "mjwarp_skip_intermediate_sensors": False,
+    }
+    supported_opt, skipped_opt = _filter_supported_mjwarp_kwargs(optional_backend_kwargs)
+    if skipped_opt:
+        print(
+            f"[FlashMimicDirectEnv] Installed unisim MjwarpBackend does not support optional "
+            f"kwargs {skipped_opt}; continuing with compatible options.",
+            file=sys.stderr,
+            flush=True,
+        )
     backend = create_backend(
         "mjwarp",
         scene_cfg,
@@ -643,8 +686,7 @@ def make_direct_env(
         mjwarp_njmax=njmax,
         mjwarp_validate_tensor_finite=False,
         mjwarp_defer_tensor_validation=True,
-        mjwarp_overflow_check_interval=0,
-        mjwarp_skip_intermediate_sensors=False,
+        **supported_opt,
     )
     try:
         device = torch.device("cuda", torch.cuda.current_device())

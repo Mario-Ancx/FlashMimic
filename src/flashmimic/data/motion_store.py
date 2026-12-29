@@ -583,7 +583,11 @@ def verify(args):
             metadata.get("schema") != "unilab.sonic.global_mmap_store"
             or metadata.get("version") != 1
             or metadata.get("source_manifest", {}).get("sha256") != sha(manifest_path)
-            or metadata.get("clip_count") != len(manifest["clips"])
+            or (
+                "clip_count" in metadata
+                and metadata["clip_count"] is not None
+                and (type(metadata["clip_count"]) is not int or metadata["clip_count"] != len(manifest["clips"]))
+            )
             or metadata.get("frame_count") != count
             or metadata.get("effective_joint_order") != manifest["joint_order"]
             or metadata.get("effective_body_order") != manifest["body_order"]

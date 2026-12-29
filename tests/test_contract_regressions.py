@@ -2356,3 +2356,235 @@ def test_check_eval_rejects_contradictory_scope_and_counts(tmp_path: Path) -> No
         capture_output=True, text=True, check=False,
     )
     assert r4.returncode == 1 and "completed" in r4.stdout
+
+
+def test_official_v1_mmap_no_clip_count_and_core_eligible_subset_and_manifest_key(tmp_path: Path):
+    """Verify v1 mmap metadata (no clip_count), core_index 'manifest' key,
+    eligible subset packing (5->4 clips), and packed blacklist alignment.
+    """
+    from flashmimic.config import load_config
+    from flashmimic.engine.motion import load_store_tensor
+    from flashmimic.engine.runner import (
+        AssetSpec,
+        _build_verified_sampler,
+        _resolve_assets_motion,
+        validate_core_index_file,
+        validate_training_config,
+    )
+
+    store_dir = tmp_path / "official_v1_mmap"
+    arr_dir = store_dir / "arrays"
+    arr_dir.mkdir(parents=True)
+
+    # 5 clips in manifest: clip index 2 is dropped by core_index['eligible'] -> 4 packed clips!
+    clip_lens = [10, 12, 8, 14, 11]
+    total = sum(clip_lens)
+    manifest_doc = {
+        "schema": "unilab.sonic.motion",
+        "version": 1,
+        "joint_order": list(G1.joints),
+        "body_order": list(G1.bodies),
+        "clips": [
+            {"id": f"clip_{i}", "path": f"clips/{i:06d}.npz", "num_frames": n, "fps": 50}
+            for i, n in enumerate(clip_lens)
+        ],
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest_doc, indent=2), encoding="utf-8")
+    manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+
+    # Fill each clip's body_pos_w[:, 0, 0] with its clip index so we prove exact subset data alignment!
+    shapes = {
+        "body_pos_w": (total, len(G1.bodies), 3),
+        "body_quat_w": (total, len(G1.bodies), 4),
+        "body_lin_vel_w": (total, len(G1.bodies), 3),
+        "body_ang_vel_w": (total, len(G1.bodies), 3),
+        "joint_pos": (total, G1.dof),
+        "joint_vel": (total, G1.dof),
+    }
+    fields_meta = {}
+    field_shas = {}
+    offset = 0
+    pos_arr = np.zeros(shapes["body_pos_w"], dtype=np.float32)
+    quat_arr = np.zeros(shapes["body_quat_w"], dtype=np.float32)
+    quat_arr[..., 0] = 1.0
+    for ci, clen in enumerate(clip_lens):
+        pos_arr[offset : offset + clen, 0, 0] = float(ci)
+        pos_arr[offset : offset + clen, :, 2] = 0.8
+        offset += clen
+    for k, shp in shapes.items():
+        arr = pos_arr if k == "body_pos_w" else (quat_arr if k == "body_quat_w" else np.zeros(shp, dtype=np.float32))
+        p = arr_dir / f"{k}.npy"
+        np.save(p, arr)
+        fsha = hashlib.sha256(p.read_bytes()).hexdigest()
+        field_shas[k] = fsha
+        fields_meta[k] = {"path": f"arrays/{k}.npy", "sha256": fsha, "shape": list(shp), "dtype": "float32", "order": "C"}
+
+    # Official v1 metadata.json intentionally omits clip_count.
+    meta_doc = {
+        "schema": "unilab.sonic.global_mmap_store",
+        "version": 1,
+        "source_manifest": {"schema": "unilab.sonic.motion", "version": 1, "sha256": manifest_sha},
+        "frame_count": total,
+        "effective_joint_order": list(G1.joints),
+        "effective_body_order": list(G1.bodies),
+        "fields": fields_meta,
+    }
+    meta_path = store_dir / "metadata.json"
+    meta_path.write_text(json.dumps(meta_doc, indent=2), encoding="utf-8")
+    meta_sha = hashlib.sha256(meta_path.read_bytes()).hexdigest()
+
+    trusted_doc = {
+        "schema": "unilab.sonic.global_mmap_trusted_receipt",
+        "version": 1,
+        "source_manifest_sha256": manifest_sha,
+        "sidecar_metadata_sha256": meta_sha,
+        "field_sha256": field_shas,
+        "validation": {"clips": 5, "frames": total},
+    }
+    trusted_path = store_dir / "trusted-receipt.json"
+    trusted_path.write_text(json.dumps(trusted_doc, indent=2), encoding="utf-8")
+
+    # Positive: official v1 metadata without clip_count loads cleanly.
+    full_ref, full_ends = load_store_tensor(store_dir, manifest_path, spec=G1, device="cpu")
+    assert len(full_ends) == 5 and int(full_ends[-1]) == total
+
+    # Negative: tampered trusted-receipt.json validation.clips fails closed.
+    bad_trusted = deepcopy(trusted_doc)
+    bad_trusted["validation"]["clips"] = 99
+    trusted_path.write_text(json.dumps(bad_trusted, indent=2), encoding="utf-8")
+    with pytest.raises(ValueError, match="validation.clips"):
+        load_store_tensor(store_dir, manifest_path, spec=G1, device="cpu")
+    trusted_path.write_text(json.dumps(trusted_doc, indent=2), encoding="utf-8")
+
+    # Core index uses legacy 'manifest' key and eligible subset [0, 1, 3, 4] (drops clip 2).
+    core_doc = {"manifest": manifest_sha, "eligible": [0, 1, 3, 4], "core": [0, 4]}
+    core_path = tmp_path / "core_index.json"
+    core_path.write_text(json.dumps(core_doc), encoding="utf-8")
+    core_sha = hashlib.sha256(core_path.read_bytes()).hexdigest()
+
+    # Blacklist excludes packed index 2 (which is manifest clip 3!) -> 3 active clips!
+    bl_path = tmp_path / "blacklist.json"
+    bl_path.write_text(json.dumps({"excluded_clips": [2]}), encoding="utf-8")
+    bl_sha = hashlib.sha256(bl_path.read_bytes()).hexdigest()
+
+    cfg = load_config(
+        "configs/g1_default.yaml",
+        motion_manifest=manifest_path,
+        mmap_sidecar=store_dir,
+        core_index=core_path,
+        source_core_sha256=core_sha,
+    )
+    cfg["flashmimic"]["clip_blacklist_path"] = str(bl_path)
+    cfg["flashmimic"]["clip_blacklist_sha256"] = bl_sha
+    cfg["flashmimic"]["expected_active_clips"] = 3
+    cfg["algo"]["num_envs"] = 4
+    resolved = validate_training_config(cfg, seed=42, require_runnable=True)
+
+    assets = AssetSpec(backend="native", motion_store_dir=store_dir, motion_manifest_path=manifest_path)
+    sub_ref, sub_ends, clip_ids = _resolve_assets_motion(resolved, assets, "cpu")
+    assert len(sub_ends) == 4
+    assert int(sub_ends[-1]) == 10 + 12 + 14 + 11
+    # Verify exact packed frames: clip 0 (0.0), clip 1 (1.0), clip 3 (3.0), clip 4 (4.0) — clip 2 dropped!
+    assert float(sub_ref[0, 0]) == 0.0
+    assert float(sub_ref[10, 0]) == 1.0
+    assert float(sub_ref[22, 0]) == 3.0
+    assert float(sub_ref[36, 0]) == 4.0
+
+    sampler, meta = _build_verified_sampler(resolved, sub_ref, sub_ends, assets, corpus_clip_ids=clip_ids, device="cpu")
+    assert sampler.num_total_clips == 4
+    assert sampler.num_excluded_clips == 1
+    assert sampler.num_active_clips == 3
+    assert sampler._core_list == [0, 3]  # manifest clip 4 maps to packed index 3!
+
+    # Negative: conflicting 'manifest' vs 'manifest_sha256' must fail closed.
+    bad_core = tmp_path / "conflict_core.json"
+    bad_core.write_text(json.dumps({"manifest": manifest_sha, "manifest_sha256": "0" * 64, "eligible": [0, 1, 3, 4], "core": [0]}))
+    with pytest.raises(ValueError, match="conflicting 'manifest_sha256'"):
+        validate_core_index_file(bad_core, expected_manifest_sha256=manifest_sha, require_order_binding=True)
+
+    # Negative: out-of-range eligible index must fail closed.
+    oob_core = tmp_path / "oob_core.json"
+    oob_core.write_text(json.dumps({"manifest": manifest_sha, "eligible": [0, 1, 99], "core": [0]}))
+    oob_sha = hashlib.sha256(oob_core.read_bytes()).hexdigest()
+    cfg_oob = load_config("configs/g1_default.yaml", motion_manifest=manifest_path, mmap_sidecar=store_dir, core_index=oob_core, source_core_sha256=oob_sha)
+    cfg_oob["flashmimic"]["expected_active_clips"] = None
+    res_oob = validate_training_config(cfg_oob, seed=42, require_runnable=True)
+    with pytest.raises(ValueError, match="outside"):
+        _resolve_assets_motion(res_oob, assets, "cpu")
+
+
+def test_cli_train_default_progress_logging_and_atomic_progress_json(tmp_path: Path, capsys, monkeypatch):
+    """Verify flashmimic-train emits flushed stdout progress and writes atomic progress.json."""
+    from flashmimic.cli import train as cli_train
+    from flashmimic.engine.schedule import ClockSnapshot, CurriculumState
+    from flashmimic.engine.runner import RunResult
+
+    out_dir = tmp_path / "cli_prog_out"
+
+    def _fake_run_training(resolved, *, assets, max_updates, max_env_steps, output_dir, log_interval_env_steps, on_log, on_start):
+        assert log_interval_env_steps == 25
+        assert callable(on_start) and callable(on_log)
+        on_start({"sampler": "PrototypeCriticalSampling", "active_clips": 129430, "excluded_clips": 350, "total_clips": 129780})
+        snap = ClockSnapshot(
+            progress_clock="wall_clock", progress=0.05, env_steps=25, critic_updates=50, actor_updates=50,
+            pure_train_elapsed_s=2.5, total_env_steps=25, total_critic_updates=50, total_actor_updates=50,
+            total_collection_calls=25, prefill_steps=10, prefill_elapsed_s=1.0, graph_warmup_steps=0,
+            graph_warmup_elapsed_s=0.0, fps=61440.0, ups=20.0,
+        )
+        on_log({**snap.to_dict(), "active_clips": 129430, "excluded_clips": 350, "mean_episode_length": 180.5, "actor_skip_streak": 0, "actor_skipped_total": 0})
+        return RunResult(
+            manifest=resolved.to_manifest(), clock=snap,
+            final_curriculum=CurriculumState(
+                progress=0.05, acc_weight=0.0, delay_prob=0.0, terrain_prob=None,
+                sampler_p_core=1.0, sampler_p_crit=0.0, entropy_progress_planned=0.0,
+                entropy_progress_step=0.0, per_alpha=0.25, per_beta=0.4,
+            ),
+            curriculum_history=[], swa_triggers=[], swa_snapshots=[],
+            saved_artifacts={"clock": str(Path(output_dir) / "clock.json")}, log_rows=[], warnings=(),
+        )
+
+    monkeypatch.setattr(cli_train, "run_training", _fake_run_training)
+    rc = cli_train.main([
+        "--config", "configs/g1_default.yaml", "--seed", "42",
+        "--allow-uniform-fallback", "--log-interval", "25",
+        "--output-dir", str(out_dir),
+    ])
+    assert rc == 0
+    stdout = capsys.readouterr().out
+    assert "[flashmimic-train] STARTING" in stdout
+    assert "[flashmimic-train] READY" in stdout and "active_clips=129430" in stdout
+    assert "[flashmimic-train] t=2.5s" in stdout and "ups=20.00" in stdout and "skips=0/0" in stdout
+    prog = json.loads((out_dir / "progress.json").read_text(encoding="utf-8"))
+    assert prog["event"] == "train_progress"
+    assert prog["active_clips"] == 129430 and prog["critic_updates"] == 50 and prog["ups"] == 20.0
+
+
+def test_unilab_direct_filters_optional_mjwarp_kwargs_for_unilab_161():
+    """Verify _filter_supported_mjwarp_kwargs cleanly drops 1.7.0-only kwargs on 1.6.1 backends."""
+    import ast
+    from pathlib import Path
+    from typing import Any
+
+    # Test directly via import if unilab is available, else verify helper behavior cleanly via exec of pure function.
+    ud_path = Path("src/flashmimic/engine/unilab_direct.py")
+    tree = ast.parse(ud_path.read_text(encoding="utf-8"))
+    fn_node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_filter_supported_mjwarp_kwargs")
+    ns: dict[str, Any] = {"inspect": __import__("inspect"), "Any": Any}
+    exec(compile(ast.Module(body=[fn_node], type_ignores=[]), str(ud_path), "exec"), ns)
+    filter_fn = ns["_filter_supported_mjwarp_kwargs"]
+
+    class OlderMjwarpBackend:
+        def __init__(self, scene, num_envs, sim_dt, *, nconmax=None, njmax=None, validate_tensor_finite=True, defer_tensor_validation=False, **unexpected):
+            pass
+
+    class NewerMjwarpBackend:
+        def __init__(self, scene, num_envs, sim_dt, *, nconmax=None, njmax=None, validate_tensor_finite=True, defer_tensor_validation=False, overflow_check_interval=0, skip_intermediate_sensors=False, **unexpected):
+            pass
+
+    opts = {"mjwarp_overflow_check_interval": 0, "mjwarp_skip_intermediate_sensors": False}
+    kept_old, skipped_old = filter_fn(opts, backend_cls=OlderMjwarpBackend)
+    assert kept_old == {} and sorted(skipped_old) == sorted(opts.keys())
+    kept_new, skipped_new = filter_fn(opts, backend_cls=NewerMjwarpBackend)
+    assert kept_new == opts and skipped_new == []
+
