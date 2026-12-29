@@ -44,7 +44,7 @@
 
 ### 1. Unitree G1 29-DoF Main Comparison (`129,430` Clips & `LAFAN1-862`, Deterministic)
 
-*Matched budget: `1 × H200`, `1.50 h`. Bold highlights the flagship `FlashMimic` row.*
+*Matched budget: `1 × H200`, `1.50 h`. Bold highlights the flagship `FlashMimic` row. Across all tables, `L (mm)` is `body_local_m × 1000` (pelvis-local mean body keypoint error, distinct from `gmt_metrics_macro.mpjpe_l_mm`); single-seed runs use training seed `42` and deterministic evaluation seed `7`.*
 
 | Method | Compute (`HW · Wall`) | `n` | LAFAN Pass / Strict (`/862`) | LAFAN `L` (mm) / `Drift` (mm) / `Jerk` | Uni (%) | Strict (%) | `L` (mm) | `Drift` (mm) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -74,11 +74,12 @@
 | Run / Weight | Train Time | `n` | Peak VRAM | Uni (%) | Strict (%) | `L` (mm) | `Drift` (mm) | LAFAN Strict (%) | LAFAN `L` / `Drift` (mm) | CPU Latency (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`H200 · EMA`** | `1.50 h` | 3 | GPU-resident | `99.97` | `95.12` | `8.34` | `56.0` | `62.45` | `14.80` / `213.4` | `1.32` |
+| **`L40S · 45 GB EMA`** | `4.87 h` | 1 | `40.19 GiB` | `99.988` | `95.064` | `8.36` | `56.2` | `64.97` | `14.66` / `203.5` | `1.32` |
 | **`RTX 5090 · EMA`** | `3.00 h` | 2 | `27.1 GiB` | `99.95` | `94.71` | `8.53` | `59.1` | `62.10` | `15.41` / `231.6` | `1.58 / 1.92` |
 | `RTX 5090 · SWA` | `3.00 h` | 2 | `27.1 GiB` | `99.95` | `94.75` | `8.58` | `59.0` | `61.72` | `15.46` / `232.5` | `1.38 / 1.28` |
 | **`RTX 4090 · 24 GB EMA`** | `1.50 h` | 1 | `19.24 GiB` | `99.89` | `92.99` | `9.70` | `76.6` | `54.29` | `17.55` / `278.7` | `1.35` |
 
-*Notes*: `RTX 4090 · 24 GB EMA` completed `61,241` updates in `1.50 h` (`19.24 GiB` peak VRAM, `99.89%` Uni / `92.99%` Strict / `9.70 mm` L / `76.6 mm` Drift / `90.10%` LAFAN1 pass / `54.29%` LAFAN1 Strict / `42/58` flips / `1.35 ms` mean, `1.57 ms` p99 CPU latency, export parity `1.49×10⁻⁶`). In a separate settled extended fixed-update run on RTX 4090 24 GB (`267,840` updates, EMA half-life `5,801`, `6.11 h`, `19.21 GiB` peak VRAM), full evaluation reached `99.98%` Uni / `94.72%` Strict / `8.43 mm` L / `56.4 mm` Drift / `93.35%` LAFAN1 pass / `61.91%` LAFAN1 Strict / `48/58` flips / `1.14 ms` CPU latency. Static CPU export parity is `< 2×10⁻⁶` on H200 and RTX 5090 SWA (`1.33 ms`). In the checked-in presets, `configs/g1_default.yaml` (`90 min`, `230,850` schedule), `configs/g1_rtx5090_32gb.yaml` (`180 min`, `226,800` settled schedule, EMA `4,912`, SWA `[172, 174, 176, 178]` min), and `configs/g1_rtx4090_24gb.yaml` (`90 min`, `74,250` settled schedule, EMA `1,608`, SWA `[82, 84, 86, 88]` min) default to `progress_clock: wall_clock` matching their settled timed recipes (keep timed-budget and fixed-update rows strictly separate). `configs/g1_l40s_45gb.yaml` and `configs/g1_rtx4090_48gb.yaml` are unmeasured 45–48 GB workstation hardware templates (`230,850`-update horizon, `~4–4.5 h` expected; archived paper Table VIII rows `L40S 4.62 h` and `4090-48 4.32 h` came from an earlier `267,840`-update recipe, not these new presets).
+*Notes*: `L40S · 45 GB EMA` was trained directly with `configs/g1_l40s_45gb.yaml` (training `seed=42`, eval `seed=7`, `230,850` updates in `4.87 h`, `40.19 GiB` peak VRAM, `99.988%` Uni / `95.064%` Strict / `8.36 mm` L / `56.2 mm` Drift / `64.97%` LAFAN1 Strict / `1.32 ms` CPU latency). `RTX 4090 · 24 GB EMA` completed `61,241` updates in `1.50 h` (`19.24 GiB` peak VRAM, `99.89%` Uni / `92.99%` Strict / `9.70 mm` L / `76.6 mm` Drift / `90.10%` LAFAN1 pass / `54.29%` LAFAN1 Strict / `42/58` flips / `1.35 ms` mean, `1.57 ms` p99 CPU latency, export parity `1.49×10⁻⁶`). In a separate settled extended fixed-update run on RTX 4090 24 GB (`267,840` updates, EMA half-life `5,801`, `6.11 h`, `19.21 GiB` peak VRAM), full evaluation reached `99.98%` Uni / `94.72%` Strict / `8.43 mm` L / `56.4 mm` Drift / `93.35%` LAFAN1 pass / `61.91%` LAFAN1 Strict / `48/58` flips / `1.14 ms` CPU latency. Static CPU export parity is `< 2×10⁻⁶` on H200 and RTX 5090 SWA (`1.33 ms`). In the checked-in presets, `configs/g1_default.yaml` (`90 min`, `230,850` schedule), `configs/g1_rtx5090_32gb.yaml` (`180 min`, `226,800` settled schedule, EMA `4,912`, SWA `[172, 174, 176, 178]` min), and `configs/g1_rtx4090_24gb.yaml` (`90 min`, `74,250` settled schedule, EMA `1,608`, SWA `[82, 84, 86, 88]` min) default to `progress_clock: wall_clock` matching their settled timed recipes (keep timed-budget and fixed-update rows strictly separate). `configs/g1_rtx4090_48gb.yaml` remains an unmeasured 48 GB workstation template (`230,850`-update horizon; archived paper Table VIII rows `L40S 4.62 h` and `4090-48 4.32 h` came from an earlier `267,840`-update recipe).
 
 ### 3. Extensions & Physical Unitree G1 Deployment
 
@@ -127,7 +128,7 @@ All G1 derivative presets inherit from [`configs/g1_default.yaml`](configs/g1_de
 - [`configs/g1_real.yaml`](configs/g1_real.yaml) — **`FlashMimic-Real`** hardware-deployment DR preset (`1× H200`, `180 min` / `461,700`, EMA)
 - [`configs/g1_terrain.yaml`](configs/g1_terrain.yaml) — **`FlashMimic-Terrain`** (`90 min` / `218,700`, `mjwarp_nconmax=96`; defaults OFF, auto-activates when `--terrain-pack <path.npz>` is passed)
 - [`configs/g1_rtx5090_32gb.yaml`](configs/g1_rtx5090_32gb.yaml) & [`configs/g1_rtx4090_24gb.yaml`](configs/g1_rtx4090_24gb.yaml) — Single-GPU consumer presets (`cpu_pinned` UVA, `>= 64 GiB` host RAM)
-- [`configs/g1_l40s_45gb.yaml`](configs/g1_l40s_45gb.yaml) & [`configs/g1_rtx4090_48gb.yaml`](configs/g1_rtx4090_48gb.yaml) — Workstation templates (`cpu_pinned` UVA, `>= 96 GiB` host RAM, `230,850` updates)
+- [`configs/g1_l40s_45gb.yaml`](configs/g1_l40s_45gb.yaml) & [`configs/g1_rtx4090_48gb.yaml`](configs/g1_rtx4090_48gb.yaml) — Workstation presets (`cpu_pinned` UVA, `>= 96 GiB` host RAM, `230,850` updates; L40S verified at `4.87 h` / `40.19 GiB` / `95.064%` Strict)
 - [`configs/t800_default.yaml`](configs/t800_default.yaml) — **EngineAI T800 (25-DoF)** default recipe (`1× H200`, `90 min` / `261,000`, EMA)
 - [`configs/g1_unilab_mba.yaml`](configs/g1_unilab_mba.yaml) & [`configs/t800_unilab_mba.yaml`](configs/t800_unilab_mba.yaml) — **UniLab 1.7.0 MBA** reference baselines (`ManagerBasedRLEnv`, auto-selects `--backend mba`; see [`docs/UNILAB_MBA.md`](docs/UNILAB_MBA.md))
 

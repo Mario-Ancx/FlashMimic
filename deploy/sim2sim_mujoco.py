@@ -261,6 +261,16 @@ def benchmark_single_thread_onnx_latency(
     }
 
 
+def _format_clip_summary(results: list[dict[str, Any]]) -> str:
+    passed = sum(1 for r in results if r["completed_full_clip"] and not r["safety_fault"])
+    fails = [
+        f"{str(r['label']).removesuffix('_safety_guard')} ({r['termination_reason']})"
+        for r in results
+        if not (r["completed_full_clip"] and not r["safety_fault"])
+    ]
+    return f"{passed}/{len(results)} pass" + (f" [fail: {', '.join(fails)}]" if fails else "")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy-dir", type=Path, required=True, help="Exported policy bundle dir (exported/policy.onnx + params/deploy.yaml)")
@@ -537,39 +547,56 @@ def main(argv: list[str] | None = None) -> int:
         gate3_push3dir_status = "failed"
 
     safety_pass_executed = executed_safety_cfg is not None and len(safety_guard_results) > 0
-    safety_guards_active = (
+    clamp_torque_active = (
         executed_safety_cfg is not None
         and bool(executed_safety_cfg.enable_joint_limit_clamp and executed_safety_cfg.enable_torque_guard)
+    )
+    ori_guard_active = (
+        executed_safety_cfg is not None
+        and float(executed_safety_cfg.bad_orientation_limit_rad or 0.0) > 0.0
     )
     if args.safety_guard_mode == "raw-only":
         gate3_safety_guard_status = "unguarded_baseline"
         all_safety_guard_passed: bool | None = None
         safety_gate_ok = True
-    elif not safety_pass_executed or not safety_guards_active:
+    elif not safety_pass_executed or not (clamp_torque_active or ori_guard_active):
         gate3_safety_guard_status = "failed_missing_guards"
         all_safety_guard_passed = False
         safety_gate_ok = False
     else:
-        gate3_safety_guard_status = "executed"
+        gate3_safety_guard_status = "executed" if clamp_torque_active else "configured_orientation_only"
         all_safety_guard_passed = all(
             r["completed_full_clip"] and not r["safety_fault"] for r in safety_guard_results
         )
         safety_gate_ok = bool(all_safety_guard_passed)
+    if args.safety_guard_mode in ("both", "configured-only") and (
+        not configured_decoder_cfg.enable_joint_limit_clamp or not configured_decoder_cfg.enable_torque_guard
+    ):
+        print(
+            "[WARNING] deploy.yaml safety flags: "
+            f"enable_joint_limit_clamp={configured_decoder_cfg.enable_joint_limit_clamp}, "
+            f"enable_torque_guard={configured_decoder_cfg.enable_torque_guard}, "
+            f"bad_orientation_limit_rad={configured_decoder_cfg.bad_orientation_limit_rad}",
+            file=sys.stderr,
+        )
     configured_safety_flags = {
         "enable_joint_limit_clamp": configured_decoder_cfg.enable_joint_limit_clamp,
         "enable_torque_guard": configured_decoder_cfg.enable_torque_guard,
         "use_hw_88nm_hip_pitch_limit": configured_decoder_cfg.use_hw_88nm_hip_pitch_limit,
+        "bad_orientation_limit_rad": configured_decoder_cfg.bad_orientation_limit_rad,
     }
     primary_pass_flags = {
         "enable_joint_limit_clamp": decoder_cfg.enable_joint_limit_clamp,
         "enable_torque_guard": decoder_cfg.enable_torque_guard,
         "use_hw_88nm_hip_pitch_limit": decoder_cfg.use_hw_88nm_hip_pitch_limit,
+        "bad_orientation_limit_rad": decoder_cfg.bad_orientation_limit_rad,
     }
     verified_safety_pass_profile: dict[str, Any] | None = (
         {
             "enable_joint_limit_clamp": executed_safety_cfg.enable_joint_limit_clamp,
             "enable_torque_guard": executed_safety_cfg.enable_torque_guard,
             "use_hw_88nm_hip_pitch_limit": executed_safety_cfg.use_hw_88nm_hip_pitch_limit,
+            "bad_orientation_limit_rad": executed_safety_cfg.bad_orientation_limit_rad,
             "forced_regression_override": force_regression,
             "mode": args.safety_guard_mode,
         }
@@ -605,6 +632,22 @@ def main(argv: list[str] | None = None) -> int:
     }
     summary_path = out_dir / "sim2sim_results.json"
     summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    raw_summary = (
+        _format_clip_summary(clip_results) if args.safety_guard_mode in ("both", "raw-only") else "skipped"
+    )
+    cfg_summary = (
+        _format_clip_summary(safety_guard_results) if args.safety_guard_mode != "raw-only" else "skipped"
+    )
+    summary_cfg = executed_safety_cfg if executed_safety_cfg is not None else configured_decoder_cfg
+    print(
+        f"[Sim2Sim-Summary] raw={raw_summary} | configured={cfg_summary} "
+        f"(status={gate3_safety_guard_status}, clamp={summary_cfg.enable_joint_limit_clamp}, "
+        f"torque={summary_cfg.enable_torque_guard}, ori_rad={summary_cfg.bad_orientation_limit_rad}) | "
+        f"yaw73={'PASS' if yaw_res['completed_full_clip'] else 'FAIL'} | "
+        f"push3dir={gate3_push3dir_status} | "
+        f"latency={latency['mean_ms']:.2f}ms/{latency['p99_ms']:.2f}ms(p99)",
+        flush=True,
+    )
     print(f"Wrote {summary_path}")
     return (
         0

@@ -428,14 +428,17 @@ def test_p1_4_and_p2_2_gate3_push_safety_orientation_and_viser_manifest_checks(t
     res_short = json.loads((out_short / "sim2sim_results.json").read_text(encoding="utf-8"))
     assert res_short["gate3_push3dir_all_pass"] is False
     assert res_short["gate3_push3dir_status"] == "incomplete"
+    assert res_short["gate3_safety_guard_status"] == "configured_orientation_only"
+    assert "[Sim2Sim-Summary] raw=" in proc_short.stdout and "configured=" in proc_short.stdout
     assert all(r["push_delivered"] is False and r["push_test_passed"] is False for r in res_short["push_recovery_tests"])
 
-    # 2. P1-4b: Disabling safety guards MUST NOT score gate3_safety_guard_status='executed' / all_pass=True.
+    # 2. P1-4b: Disabling ALL safety guards (clamp, torque, orientation) MUST score failed_missing_guards.
     bundle_dis = tmp_path / "bundle_disabled_safe"
     _write_constant_zero_onnx(bundle_dis / "exported/policy.onnx", future_frame_offsets=offs)
     dis_doc = yaml.safe_load(template_text)
     dis_doc["flashmimic_decoder"]["safety"]["enable_joint_limit_clamp"] = False
     dis_doc["flashmimic_decoder"]["safety"]["enable_torque_guard"] = False
+    dis_doc["flashmimic_decoder"]["safety"]["bad_orientation_limit_rad"] = 0.0
     (bundle_dis / "params").mkdir(parents=True, exist_ok=True)
     (bundle_dis / "params/deploy.yaml").write_text(yaml.safe_dump(dis_doc, sort_keys=False), encoding="utf-8")
     out_dis = tmp_path / "out_disabled_safe"

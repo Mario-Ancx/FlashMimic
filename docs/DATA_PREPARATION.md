@@ -153,7 +153,7 @@ uv run flashmimic-train \
 
 ## 4. LAFAN1 G1 Upstream Evaluation & Deployment Packs (`lafan1`)
 
-Download the public 30 Hz Unitree G1 LAFAN1 CSVs (`LAFAN1_Retargeting_Dataset` `g1/*.csv` — 40 clips totaling 264,705 30 Hz frames, 36 columns `[root_pos(3), root_quat_xyzw(4), joint_pos(29)]`), then convert onto the exact `arange(0, (N_30 - 1) / 30, 1 / 50)` grid (`--mode full-40|windows-862|both`; `--mode both` writes subdirectories `full40/` with 441,120 50 Hz frames and `windows862/` with 862 non-overlapping 10 s / 500-frame windows sliced directly from the full 50 Hz arrays with bit-exact endpoint velocities):
+Download the public 30 Hz Unitree G1 LAFAN1 CSVs (`LAFAN1_Retargeting_Dataset` `g1/*.csv` — 40 clips totaling 264,705 30 Hz frames, 36 columns `[root_pos(3), root_quat_xyzw(4), joint_pos(29)]`), then convert onto the exact `arange(0, (N_30 - 1) / 30, 1 / 50)` grid (`--mode full-40|windows-862|both`; `--mode both` writes subdirectories `full40/` with 441,120 50 Hz frames and `windows862/` with 862 non-overlapping 10 s / 500-frame windows sliced directly from the full 50 Hz arrays with bit-exact endpoint velocities). Passing `--strict-canonical` verifies all 40 canonical clip names and frame counts; `order_verified` in the output metadata becomes `true` only when an optional `--order-file` digest list is also provided (otherwise `false`):
 
 ```bash
 # Convert upstream 30 Hz LAFAN1 G1 CSVs -> 50 Hz full-40 + windows-862 stores (+ optional mmap)

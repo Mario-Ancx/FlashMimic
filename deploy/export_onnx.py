@@ -398,6 +398,8 @@ def _build_deploy_yaml(
     *,
     hip_pitch_139nm: bool = False,
     sim_mode12_torque_profile: bool = False,
+    enable_joint_limit_clamp: bool = False,
+    enable_torque_guard: bool = False,
 ) -> dict[str, Any]:
     """Build unitree_rl_lab-compatible deploy.yaml with canonical G1 actuator parameters."""
     env_cfg = run_doc["config"]["env"] if "config" in run_doc else run_doc["env"]
@@ -504,11 +506,11 @@ def _build_deploy_yaml(
                 name: float(val) for name, val in zip(SONIC_JOINT_ORDER, SONIC_ACTION_SCALE_SDK, strict=True)
             },
             "safety": {
-                "enable_joint_limit_clamp": True,
+                "enable_joint_limit_clamp": bool(enable_joint_limit_clamp),
                 "joint_limit_margin_rad": 0.02,
                 "joint_limit_low_sdk": [float(x) for x in SONIC_JOINT_LIMIT_LOW_SDK],
                 "joint_limit_high_sdk": [float(x) for x in SONIC_JOINT_LIMIT_HIGH_SDK],
-                "enable_torque_guard": True,
+                "enable_torque_guard": bool(enable_torque_guard),
                 "torque_guard_ratio": 0.90,
                 "hardware_torque_revision": (
                     "simulation_mode12" if (sim_mode12_torque_profile or hip_pitch_139nm) else G1_HW_TORQUE_REVISION
@@ -705,6 +707,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Opt-in Mode 12 full torque table (139 Nm hip_pitch, 50 Nm ankles/waist_rp); verify your robot actuator mode before arming (loaded with prominent [WARNING] notices)",
     )
     parser.add_argument(
+        "--enable-joint-limit-clamp",
+        action="store_true",
+        help="Opt-in: set flashmimic_decoder.safety.enable_joint_limit_clamp=true in exported deploy.yaml (default: false)",
+    )
+    parser.add_argument(
+        "--enable-torque-guard",
+        action="store_true",
+        help="Opt-in: set flashmimic_decoder.safety.enable_torque_guard=true in exported deploy.yaml (default: false)",
+    )
+    parser.add_argument(
         "--fold-post-norm",
         action="store_true",
         help="Opt-in: algebraically fold post_norm.weight into predictor.mean_w.w.weight in FP64->FP32 during ONNX export (default OFF)",
@@ -827,11 +839,22 @@ def main(argv: list[str] | None = None) -> int:
         run_doc,
         hip_pitch_139nm=bool(args.hip_pitch_139nm),
         sim_mode12_torque_profile=bool(args.sim_mode12_torque_profile),
+        enable_joint_limit_clamp=bool(args.enable_joint_limit_clamp),
+        enable_torque_guard=bool(args.enable_torque_guard),
     )
     deploy_yaml_path.write_text(
         yaml.safe_dump(deploy_doc, sort_keys=False, default_flow_style=None, width=120),
         encoding="utf-8",
     )
+    if not args.enable_joint_limit_clamp or not args.enable_torque_guard:
+        print(
+            "[WARNING] Exported deploy.yaml uses "
+            f"enable_joint_limit_clamp={bool(args.enable_joint_limit_clamp)}, "
+            f"enable_torque_guard={bool(args.enable_torque_guard)} "
+            "(orientation guard stays ON at bad_orientation_limit_rad=1.0; "
+            "pass --enable-joint-limit-clamp / --enable-torque-guard to opt in).",
+            file=sys.stderr,
+        )
 
     deploy_meta_path = params_dir / "deploy_meta.yaml"
     meta_doc = _build_deploy_meta_yaml(
@@ -880,6 +903,8 @@ def main(argv: list[str] | None = None) -> int:
             "normalized_action_gain_max_gate": decoder_cfg.normalized_action_gain_max_gate,
             "reference_velocity_feedforward": decoder_cfg.reference_velocity_feedforward,
             "action_clip_value": decoder_cfg.action_clip_value,
+            "enable_joint_limit_clamp": bool(args.enable_joint_limit_clamp),
+            "enable_torque_guard": bool(args.enable_torque_guard),
             "hardware_torque_revision": (
                 "simulation_mode12" if (args.sim_mode12_torque_profile or args.hip_pitch_139nm) else G1_HW_TORQUE_REVISION
             ),
