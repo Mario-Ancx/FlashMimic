@@ -20,7 +20,6 @@ flashmimic:
   progress_clock: updates
   total_updates: 267840
   schedule_steps: 267840
-  lr_scale: 0.95
   fast_env: false
   direct_mirror: true
   fused_add_step: false
@@ -35,8 +34,7 @@ flashmimic:
   control_delay_ramp: null
   wrist_load_dr: [0.20, 0.85]
   sampler: PrototypeCriticalSampling
-  source_core_index: null  # Bind via --core-index / FLASHMIMIC_CORE_INDEX (verified against source_core_sha256)
-  source_core_sha256: 4e8f77d856ec9d938d8de17ad374d9dec072cebac02ffaa5293af33c837f159c
+  source_core_index: null  # Optional: bind via --core-index (omitting falls back to Sampling)
   source_schedule_mode: hard_tail
   mjwarp_njmax: 768
 
