@@ -123,15 +123,28 @@ ALLOWED_RUNTIME_KEYS = frozenset({
     "fused_vector_c51",
     "fused_learner_steps",
 })
-ALLOWED_ENGINE_NAMES = frozenset({"flashmimic.engine"})
+ALLOWED_ENGINE_NAMES = frozenset({"flashmimic.engine", "flashmimic.engine.unilab_mba"})
+MBA_ENGINE_NAME = "flashmimic.engine.unilab_mba"
+ALLOWED_DIRECT_SIM_BACKENDS = frozenset({"mjwarp"})
+ALLOWED_MBA_SIM_BACKENDS = frozenset({"mjwarp", "mujoco"})
 CANONICAL_ACTOR_BUILDERS = frozenset({
     "flashmimic.algorithms.actors:build_resrms_actor",
     "flashmimic.algorithms.actors:build_actor",
 })
 CANONICAL_MIRROR_BUILDER = "flashmimic.algorithms.mirror:ReplayMirrorTransform"
+DIRECT_TASK_NAMES = frozenset({
+    "FlashMimicDirectG1Tracking",
+    "FlashMimicDirectT800Tracking",
+})
+MBA_TASK_NAMES = frozenset({
+    "FlashMimicMBAG1Tracking",
+    "FlashMimicMBAT800Tracking",
+})
 CANONICAL_TASK_ROBOTS: dict[str, str] = {
     "FlashMimicDirectG1Tracking": "g1_29dof",
     "FlashMimicDirectT800Tracking": "engineai_t800_25dof",
+    "FlashMimicMBAG1Tracking": "g1_29dof",
+    "FlashMimicMBAT800Tracking": "engineai_t800_25dof",
 }
 CANONICAL_TASK_NAMES = frozenset(CANONICAL_TASK_ROBOTS.keys())
 CANONICAL_ROBOT_NAMES = frozenset(CANONICAL_TASK_ROBOTS.values())
@@ -286,6 +299,130 @@ def check_explicit_motion_param_conflicts(raw: Mapping[str, Any]) -> None:
             if conflict:
                 detail = ", ".join(f"{src}={val!r}" for src, val in delay_sources)
                 raise ValueError(f"Conflicting {dk} declarations: {detail}")
+
+
+def validate_engine_and_task_consistency(cfg: Mapping[str, Any]) -> None:
+    """Reject contradictory engine/task combinations, invalid sim_backend, and Direct-only flags on MBA configs."""
+    fm = cfg.get("flashmimic") if isinstance(cfg.get("flashmimic"), Mapping) else {}
+    training = cfg.get("training") if isinstance(cfg.get("training"), Mapping) else {}
+    env_blk = cfg.get("env") if isinstance(cfg.get("env"), Mapping) else {}
+    env_ov = cfg.get("env_overrides") if isinstance(cfg.get("env_overrides"), Mapping) else {}
+    engine = fm.get("engine")
+    task_name = training.get("task_name")
+
+    is_mba_engine = isinstance(engine, str) and engine.strip() == MBA_ENGINE_NAME
+    is_mba_task = isinstance(task_name, str) and task_name in MBA_TASK_NAMES
+    is_direct_task = isinstance(task_name, str) and task_name in DIRECT_TASK_NAMES
+
+    if is_mba_engine and is_direct_task:
+        raise ValueError(
+            f"Conflicting flashmimic.engine={engine!r} with Direct training.task_name={task_name!r}; "
+            f"expected one of {sorted(MBA_TASK_NAMES)}"
+        )
+    if is_mba_task and not is_mba_engine:
+        raise ValueError(
+            f"Conflicting or missing flashmimic.engine={engine!r} with MBA training.task_name={task_name!r}; "
+            f"explicit flashmimic.engine={MBA_ENGINE_NAME!r} is required"
+        )
+
+    is_mba = is_mba_engine or is_mba_task
+    sim_backend = training.get("sim_backend")
+    if sim_backend is not None:
+        if not isinstance(sim_backend, str) or not sim_backend.strip():
+            raise ValueError(
+                f"training.sim_backend must be a non-empty string, got {sim_backend!r}"
+            )
+        sb_norm = sim_backend.strip()
+        allowed_sb = ALLOWED_MBA_SIM_BACKENDS if is_mba else ALLOWED_DIRECT_SIM_BACKENDS
+        if sb_norm not in allowed_sb:
+            mode_lbl = MBA_ENGINE_NAME if is_mba else "flashmimic.engine"
+            raise ValueError(
+                f"Unsupported training.sim_backend={sim_backend!r} for {mode_lbl!r}; "
+                f"expected one of {sorted(allowed_sb)}"
+            )
+
+    if is_mba:
+        for flag in ("fast_env", "fused_add_step", "fast_pipeline"):
+            val = fm.get(flag)
+            if flag not in fm or val is None:
+                raise ValueError(
+                    f"Missing required explicit flashmimic.{flag}: false for {MBA_ENGINE_NAME!r}; "
+                    f"Direct-engine optimization flags must be explicitly set to false in MBA configs"
+                )
+            if val is not False:
+                raise ValueError(
+                    f"flashmimic.{flag}={val!r} is not supported with {MBA_ENGINE_NAME!r}; "
+                    f"set flashmimic.{flag}: false"
+                )
+        sp1g = training.get("single_process_1g") if isinstance(training.get("single_process_1g"), Mapping) else {}
+        fm_ov = fm.get("overlap_streams")
+        sp1g_ov = sp1g.get("overlap_streams")
+        if fm_ov is not None and not isinstance(fm_ov, bool):
+            raise ValueError(
+                f"flashmimic.overlap_streams must be a strict bool, got {fm_ov!r}"
+            )
+        if sp1g_ov is not None and not isinstance(sp1g_ov, bool):
+            raise ValueError(
+                f"training.single_process_1g.overlap_streams must be a strict bool, got {sp1g_ov!r}"
+            )
+        if fm_ov is True or sp1g_ov is True:
+            raise ValueError(
+                f"overlap_streams=True is not supported with {MBA_ENGINE_NAME!r}; "
+                "set overlap_streams: false for standard ManagerBasedRLEnv stepping"
+            )
+        if fm_ov is None and sp1g_ov is None:
+            raise ValueError(
+                f"Missing required explicit overlap_streams: false (in flashmimic.overlap_streams or "
+                f"training.single_process_1g.overlap_streams) for {MBA_ENGINE_NAME!r}"
+            )
+        if fm.get("terrain_enabled") is True:
+            raise ValueError(
+                f"flashmimic.terrain_enabled=True is not supported with {MBA_ENGINE_NAME!r}; "
+                "use Direct mode ('flashmimic.engine') for analytical 12-box terrain co-training"
+            )
+        cmds = env_blk.get("commands") if isinstance(env_blk.get("commands"), Mapping) else {}
+        mot = cmds.get("motion") if isinstance(cmds.get("motion"), Mapping) else {}
+        mp = mot.get("params") if isinstance(mot.get("params"), Mapping) else {}
+        for storage_lbl, storage_val in (
+            ("flashmimic.motion_table_storage", fm.get("motion_table_storage")),
+            ("env.commands.motion.params.motion_table_storage", mp.get("motion_table_storage")),
+            (
+                "env_overrides.env.commands.motion.params.motion_table_storage",
+                env_ov.get("env.commands.motion.params.motion_table_storage"),
+            ),
+        ):
+            if storage_val is not None and str(storage_val).strip().lower() == "cpu_pinned":
+                raise ValueError(
+                    f"{storage_lbl}='cpu_pinned' is not supported with {MBA_ENGINE_NAME!r}; "
+                    "use motion_table_storage='cuda' for UniLab MBA or Direct mode for host-pinned UVA"
+                )
+        for direct_only_key in (
+            "hardware_dr",
+            "acceleration_gate",
+            "physics_feasible_dr",
+            "excitation_sampling",
+            "upper_body_lead",
+        ):
+            candidates: list[tuple[str, Any]] = [
+                (f"flashmimic.{direct_only_key}", fm.get(direct_only_key)),
+                (f"env.{direct_only_key}", env_blk.get(direct_only_key)),
+                (f"env_overrides.env.{direct_only_key}", env_ov.get(f"env.{direct_only_key}")),
+            ]
+            prefix = f"env.{direct_only_key}."
+            for ov_k, ov_v in env_ov.items():
+                if isinstance(ov_k, str) and ov_k.startswith(prefix):
+                    if ov_k == f"{prefix}enabled" and (ov_v is False or ov_v is None):
+                        continue
+                    candidates.append((f"env_overrides.{ov_k}", ov_v))
+            for loc_lbl, raw_opt in candidates:
+                if raw_opt is None or raw_opt is False:
+                    continue
+                if isinstance(raw_opt, Mapping) and raw_opt.get("enabled") is False:
+                    continue
+                raise ValueError(
+                    f"{loc_lbl} is not supported with {MBA_ENGINE_NAME!r}; "
+                    "use Direct mode ('flashmimic.engine') for Direct-only engine hooks"
+                )
 
 
 def reconcile_robot_and_task_declarations(

@@ -15,6 +15,12 @@ import yaml
 
 from flashmimic import __version__ as _FLASHMIMIC_VERSION
 from flashmimic.config import DEFAULT_RECIPE_NAME, enable_terrain_config, load_config
+from flashmimic.config_schema import (
+    ALLOWED_DIRECT_SIM_BACKENDS,
+    ALLOWED_MBA_SIM_BACKENDS,
+    MBA_ENGINE_NAME,
+    MBA_TASK_NAMES,
+)
 from flashmimic.runtime import ensure_cuda_home_for_torch
 from flashmimic.utils import atomic_json
 from flashmimic.engine.runner import AssetSpec, run_training, validate_training_config
@@ -42,9 +48,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--backend",
-        choices=("direct", "native"),
-        default="direct",
-        help="Simulation backend wrapper: 'direct' (UniLab TorchEnv Direct, default) or 'native' (TrainingEngine)",
+        choices=("direct", "native", "mba"),
+        default=None,
+        help=(
+            "Simulation backend wrapper: 'direct' (UniLab TorchEnv Direct), 'native' "
+            "(TrainingEngine), or 'mba' (UniLab ManagerBasedRLEnv). Defaults to 'mba' for "
+            "flashmimic.engine.unilab_mba configs and 'direct' otherwise."
+        ),
+    )
+    p.add_argument(
+        "--sim-backend",
+        choices=("mjwarp", "mujoco"),
+        default=None,
+        help="UniSim physics backend for MBA mode ('mjwarp' for GPU or 'mujoco' for CPU; default: mjwarp)",
     )
     p.add_argument(
         "--motion-manifest",
@@ -423,6 +439,42 @@ def main(argv: list[str] | None = None) -> int:
     for w in caught_warnings:
         print(f"WARNING: {w.message}", file=sys.stderr)
 
+    cfg_engine = resolved.raw_config.get("flashmimic", {}).get("engine")
+    cfg_task = resolved.raw_config.get("training", {}).get("task_name")
+    is_mba_cfg = (
+        (isinstance(cfg_engine, str) and cfg_engine.strip() == MBA_ENGINE_NAME)
+        or (isinstance(cfg_task, str) and cfg_task in MBA_TASK_NAMES)
+    )
+    effective_backend = args.backend if args.backend is not None else ("mba" if is_mba_cfg else "direct")
+    if effective_backend == "mba" and not is_mba_cfg:
+        print(
+            f"ERROR: Invalid configuration: --backend mba requires flashmimic.engine={MBA_ENGINE_NAME!r} "
+            f"(got {cfg_engine!r}).",
+            file=sys.stderr,
+        )
+        return 2
+    if effective_backend != "mba" and is_mba_cfg:
+        print(
+            f"ERROR: Invalid configuration: Config declares UniLab MBA mode (engine={cfg_engine!r}, "
+            f"task_name={cfg_task!r}) which requires --backend mba (got --backend {effective_backend!r}).",
+            file=sys.stderr,
+        )
+        return 2
+    raw_sim_backend = resolved.raw_config.get("training", {}).get("sim_backend")
+    effective_sim_backend = (
+        args.sim_backend
+        if args.sim_backend is not None
+        else (str(raw_sim_backend).strip() if raw_sim_backend is not None else "mjwarp")
+    )
+    allowed_sim_backends = ALLOWED_MBA_SIM_BACKENDS if effective_backend == "mba" else ALLOWED_DIRECT_SIM_BACKENDS
+    if effective_sim_backend not in allowed_sim_backends:
+        print(
+            f"ERROR: Invalid configuration: sim_backend={effective_sim_backend!r} is not supported "
+            f"for --backend {effective_backend!r} (expected one of {sorted(allowed_sim_backends)}).",
+            file=sys.stderr,
+        )
+        return 2
+
     manifest = resolved.to_manifest()
     effective_output_dir = (
         args.output_dir.expanduser().resolve()
@@ -476,20 +528,21 @@ def main(argv: list[str] | None = None) -> int:
     git_commit = _detect_git_commit()
     on_start_cb, on_log_cb = _make_cli_progress_callbacks(
         effective_output_dir,
-        backend=args.backend,
+        backend=effective_backend,
         config_arg=args.config,
         resolved=resolved,
         git_commit=git_commit,
     )
     print(
-        f"[flashmimic-train] STARTING config={args.config} backend={args.backend} "
+        f"[flashmimic-train] STARTING config={args.config} backend={effective_backend} "
         f"version={_FLASHMIMIC_VERSION} commit={git_commit or 'none'} seed={resolved.seed} "
         f"schedule_steps={resolved.schedule_config.total_updates} "
         f"clock={resolved.schedule_config.progress_clock} output_dir={effective_output_dir}",
         flush=True,
     )
     assets = AssetSpec(
-        backend=args.backend,
+        backend=effective_backend,
+        mba_sim_backend=effective_sim_backend,
         xml_path=args.xml_path,
         motion_store_dir=motion_store_dir,
         motion_manifest_path=motion_manifest,

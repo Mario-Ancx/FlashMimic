@@ -45,9 +45,13 @@ from flashmimic.config_schema import (
     ALLOWED_TOP_LEVEL_KEYS,
     CANONICAL_ACTOR_BUILDERS,
     CANONICAL_MIRROR_BUILDER,
+    MBA_ENGINE_NAME,
+    MBA_TASK_NAMES,
     VALID_TRITON_N_STEPS,
     check_explicit_motion_param_conflicts,
+    normalize_joint_pos_scale,
     validate_dotted_targets,
+    validate_engine_and_task_consistency,
 )
 from flashmimic.robots import RobotSpec, from_cfg
 
@@ -344,16 +348,10 @@ def check_runnable_completeness(cfg: Mapping[str, Any], spec: RobotSpec) -> list
             missing.append(f"env.actions.joint_pos.actuator_names (must match RobotSpec {spec.name!r})")
         scale_v = act.get("scale")
         if scale_v is not None:
-            if _is_pos_finite_num(scale_v):
-                pass
-            elif isinstance(scale_v, list):
-                if len(scale_v) != spec.dof or not all(_is_pos_finite_num(x) for x in scale_v):
-                    missing.append(f"env.actions.joint_pos.scale (list must have {spec.dof} positive finite values)")
-            elif isinstance(scale_v, Mapping):
-                if not scale_v or not all(_is_pos_finite_num(v) for v in scale_v.values()):
-                    missing.append("env.actions.joint_pos.scale (dict values must be positive finite numbers)")
-            else:
-                missing.append("env.actions.joint_pos.scale (must be positive number, list, or dict)")
+            try:
+                normalize_joint_pos_scale(cfg, spec.name)
+            except ValueError as exc:
+                missing.append(str(exc))
     bs = (
         env.get("observations", {}).get("critic", {}).get("terms", {}).get("body_support", {}).get("params", {})
         if isinstance(env.get("observations"), Mapping)
@@ -895,11 +893,14 @@ def validate_training_config(
     env_steps_per_update = _req_pos_int("flashmimic.env_steps_per_update", fm.get("env_steps_per_update", 1))
 
     # Strict booleans for runtime flags & overlap compatibility check.
-    fast_env = _req_strict_bool("flashmimic.fast_env", fm.get("fast_env", True))
-    direct_mirror = _req_strict_bool("flashmimic.direct_mirror", fm.get("direct_mirror", True))
-    fused_add_step = _req_strict_bool("flashmimic.fused_add_step", fm.get("fused_add_step", True))
-    fast_pipeline = _req_strict_bool("flashmimic.fast_pipeline", fm.get("fast_pipeline", True))
+    # In UniLab MBA mode, Direct-only optimizations MUST be explicitly declared false (fail closed on omission).
     training_cfg = doc.get("training") if isinstance(doc.get("training"), Mapping) else {}
+    eff_engine = fm.get("engine")
+    eff_task = training_cfg.get("task_name")
+    is_mba_mode = (
+        (isinstance(eff_engine, str) and eff_engine.strip() == MBA_ENGINE_NAME)
+        or (isinstance(eff_task, str) and eff_task in MBA_TASK_NAMES)
+    )
     sp1g = training_cfg.get("single_process_1g") if isinstance(training_cfg.get("single_process_1g"), Mapping) else {}
     sp1g_ov = sp1g.get("overlap_streams")
     fm_ov = fm.get("overlap_streams")
@@ -909,7 +910,37 @@ def validate_training_config(
         _req_strict_bool("flashmimic.overlap_streams", fm_ov)
     if sp1g_ov is not None and fm_ov is not None and sp1g_ov != fm_ov:
         raise ValueError(f"Conflicting overlap_streams: training={sp1g_ov!r} vs flashmimic={fm_ov!r}")
-    overlap = bool(fm_ov if fm_ov is not None else (sp1g_ov if sp1g_ov is not None else True))
+
+    if is_mba_mode:
+        for flag_name in ("fast_env", "fused_add_step", "fast_pipeline"):
+            if flag_name not in fm or fm.get(flag_name) is None:
+                raise ValueError(
+                    f"Missing required explicit flashmimic.{flag_name}: false for {MBA_ENGINE_NAME!r}"
+                )
+            if _req_strict_bool(f"flashmimic.{flag_name}", fm[flag_name]):
+                raise ValueError(
+                    f"flashmimic.{flag_name}=True is not supported with {MBA_ENGINE_NAME!r}; "
+                    f"set flashmimic.{flag_name}: false"
+                )
+        if fm_ov is None and sp1g_ov is None:
+            raise ValueError(
+                f"Missing required explicit overlap_streams: false for {MBA_ENGINE_NAME!r}"
+            )
+        overlap = bool(fm_ov if fm_ov is not None else sp1g_ov)
+        if overlap:
+            raise ValueError(
+                f"overlap_streams=True is not supported with {MBA_ENGINE_NAME!r}; set overlap_streams: false"
+            )
+        fast_env = False
+        fused_add_step = False
+        fast_pipeline = False
+        direct_mirror = _req_strict_bool("flashmimic.direct_mirror", fm.get("direct_mirror", True))
+    else:
+        fast_env = _req_strict_bool("flashmimic.fast_env", fm.get("fast_env", True))
+        direct_mirror = _req_strict_bool("flashmimic.direct_mirror", fm.get("direct_mirror", True))
+        fused_add_step = _req_strict_bool("flashmimic.fused_add_step", fm.get("fused_add_step", True))
+        fast_pipeline = _req_strict_bool("flashmimic.fast_pipeline", fm.get("fast_pipeline", True))
+        overlap = bool(fm_ov if fm_ov is not None else (sp1g_ov if sp1g_ov is not None else True))
     if overlap and env_steps_per_update > 1:
         raise ValueError(
             f"Unsupported combination: overlap_streams=True with env_steps_per_update={env_steps_per_update} "
@@ -984,6 +1015,23 @@ def validate_training_config(
             raise ValueError(f"Conflicting env.{pkey} vs flashmimic.{pkey}; update a single source of truth.")
         eff_v = fm_v if fm_v is not None else env_v
         if eff_v is not None:
+            if (
+                is_mba_mode
+                and pkey in (
+                    "hardware_dr",
+                    "acceleration_gate",
+                    "physics_feasible_dr",
+                    "excitation_sampling",
+                    "upper_body_lead",
+                )
+                and eff_v is not False
+                and not (isinstance(eff_v, Mapping) and eff_v.get("enabled") is False)
+            ):
+                loc = f"flashmimic.{pkey}" if fm_v is not None else f"env.{pkey}"
+                raise ValueError(
+                    f"{loc} is not supported with {MBA_ENGINE_NAME!r}; "
+                    "use Direct mode ('flashmimic.engine') for Direct-only engine hooks"
+                )
             parser_fn(eff_v)
             env_cfg[pkey] = deepcopy(eff_v)
 
@@ -1044,9 +1092,15 @@ def validate_training_config(
             "motion_table_storage='cpu_pinned' is not supported when terrain_enabled=True; "
             "use motion_table_storage='cuda' for terrain training."
         )
+    if is_mba_mode and motion_table_storage_str == "cpu_pinned":
+        raise ValueError(
+            f"motion_table_storage='cpu_pinned' is not supported with {MBA_ENGINE_NAME!r}; "
+            "use motion_table_storage='cuda' for UniLab MBA or Direct mode for host-pinned UVA"
+        )
     motion_table_storage: Literal["cuda", "cpu_pinned"] = motion_table_storage_str  # type: ignore[assignment]
     fm["motion_table_storage"] = motion_table_storage
     motion_params["motion_table_storage"] = motion_table_storage
+    validate_engine_and_task_consistency(doc)
 
     raw_sampler = fm.get("sampler")
     if raw_sampler is not None:
@@ -1458,9 +1512,10 @@ def build_swa_actor_state(
 
 @dataclass(frozen=True)
 class AssetSpec:
-    """Explicit asset bundle passed to default native or Direct world factories."""
+    """Explicit asset bundle passed to default native, Direct, or UniLab MBA world factories."""
 
-    backend: Literal["native", "direct"] = "native"
+    backend: Literal["native", "direct", "mba"] = "native"
+    mba_sim_backend: Literal["mjwarp", "mujoco"] = "mjwarp"
     xml_path: Path | str | None = None
     motion_ref: Any = None
     motion_ends: Any = None
@@ -2325,6 +2380,53 @@ def build_direct_world_factory(assets: AssetSpec) -> Callable[[ResolvedConfig], 
     return _factory
 
 
+def build_mba_world_factory(assets: AssetSpec) -> Callable[[ResolvedConfig], tuple[Any, Any, Callable[[], None] | None]]:
+    """Default factory assembling ``FlashMimicMBAEnv`` + ``MBAWorldAdapter`` with safe cleanup."""
+
+    def _factory(resolved: ResolvedConfig) -> tuple[Any, Any, Callable[[], None] | None]:
+        import torch
+
+        _validate_assets_before_world(resolved, assets)
+        sim_backend = str(assets.mba_sim_backend)
+        if sim_backend not in ("mjwarp", "mujoco"):
+            raise ValueError(f"Unsupported mba_sim_backend={sim_backend!r}; expected 'mjwarp' or 'mujoco'")
+        device = "cuda:0" if (sim_backend == "mjwarp" and torch.cuda.is_available()) else "cpu"
+        ref, ends, clip_ids = _resolve_assets_motion(resolved, assets, device)
+        _validate_terrain_assets(resolved, assets, ref, ends)
+        sampler, core_meta = _build_verified_sampler(
+            resolved, ref, ends, assets, corpus_clip_ids=clip_ids, device=device
+        )
+
+        from .unilab_mba import MBAWorldAdapter, build_mba_env_cfg, make_mba_env
+
+        mba_cfg = build_mba_env_cfg(
+            resolved.raw_config,
+            robot=resolved.robot_spec.name,
+            motion_ref=ref,
+            motion_ends=ends,
+            xml_path=assets.xml_path,
+            sampler=sampler,
+            training=True,
+            enable_dr=True,
+            enable_obs_noise=True,
+            seed=resolved.seed,
+            trim=assets.trim,
+            noslip=assets.noslip,
+        )
+        mba_env = make_mba_env(mba_cfg, num_envs=resolved.num_envs, backend_type=sim_backend)
+        try:
+            adapter = MBAWorldAdapter(mba_env)
+            _verify_world_delay_before_capture(resolved, adapter)
+            _verify_sampler_instance(resolved, getattr(adapter, "sampler", None), core_meta=core_meta)
+        except Exception:
+            mba_env.close()
+            raise
+        return adapter, adapter.as_step_proxy(), adapter.close
+
+    _factory._is_mba_world_factory = True  # type: ignore[attr-defined]
+    return _factory
+
+
 def _seed_all_rngs(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -2417,16 +2519,37 @@ class TrainingRunner:
         non_output_missing = [
             m for m in resolved.runnable_missing_fields if not m.startswith("training.log_dir")
         ]
+        self._uses_mba_world_factory = bool(
+            (world is None and world_factory is None and assets is not None and assets.backend == "mba")
+            or getattr(world_factory, "_is_mba_world_factory", False)
+        )
         if world is None and world_factory is None and assets is not None:
             if non_output_missing:
                 raise ValueError(
                     f"Cannot build default engine from incomplete overlay config; missing: {non_output_missing}"
                 )
-            world_factory = (
-                build_direct_world_factory(assets)
-                if assets.backend == "direct"
-                else build_native_world_factory(assets)
+            cfg_engine = resolved.raw_config.get("flashmimic", {}).get("engine")
+            cfg_task = resolved.raw_config.get("training", {}).get("task_name")
+            is_mba_cfg = (
+                (isinstance(cfg_engine, str) and cfg_engine.strip() == MBA_ENGINE_NAME)
+                or (isinstance(cfg_task, str) and cfg_task in MBA_TASK_NAMES)
             )
+            if assets.backend == "mba" and not is_mba_cfg:
+                raise ValueError(
+                    f"AssetSpec(backend='mba') requires flashmimic.engine={MBA_ENGINE_NAME!r}, "
+                    f"got {cfg_engine!r}"
+                )
+            if assets.backend != "mba" and is_mba_cfg:
+                raise ValueError(
+                    f"Config declares UniLab MBA mode (engine={cfg_engine!r}, task_name={cfg_task!r}) "
+                    f"which requires AssetSpec(backend='mba'), got backend={assets.backend!r}"
+                )
+            if assets.backend == "mba":
+                world_factory = build_mba_world_factory(assets)
+            elif assets.backend == "direct":
+                world_factory = build_direct_world_factory(assets)
+            else:
+                world_factory = build_native_world_factory(assets)
         if agent is None and agent_factory is None and non_output_missing:
             raise ValueError(
                 f"Cannot construct default FlashSAC from incomplete overlay config; missing: {non_output_missing}"
@@ -2474,6 +2597,20 @@ class TrainingRunner:
         )
 
     def _ensure_components(self) -> tuple[Any, Any, Any]:
+        # Fail fast BEFORE constructing the MBA simulation world when default CUDA-only
+        # FlashSAC is requested with MBA (implicit AssetSpec or explicit build_mba_world_factory)
+        # on a host without NVIDIA CUDA.
+        if self._uses_mba_world_factory and self._agent is None and self._agent_factory is None:
+            import torch
+
+            if not torch.cuda.is_available():
+                raise RuntimeError(
+                    "Default FlashSAC training requires an NVIDIA CUDA GPU "
+                    "(torch.cuda.is_available() is False). Use 'flashmimic-eval --device cpu' "
+                    "for CPU evaluation, or construct UniLab ManagerBasedRLEnv with "
+                    "sim_backend='mujoco' directly for CPU physics and component checks."
+                )
+
         if self._world is None:
             assert self._world_factory is not None
             built = self._world_factory(self.resolved)

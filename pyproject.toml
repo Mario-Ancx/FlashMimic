@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "flashmimic"
 version = "0.2.0"
-description = "Fast single-GPU model-free whole-body humanoid motion tracking on UniLab TorchEnv Direct"
+description = "Fast single-GPU model-free whole-body humanoid motion tracking on UniLab (TorchEnv Direct & Manager-Based Architecture)"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "Apache-2.0"
@@ -44,6 +44,7 @@ Issues = "https://github.com/caozx1110/FlashMimic/issues"
 
 [project.optional-dependencies]
 mjwarp = ["unilab[mjwarp]==1.7.0", "mujoco-warp>=4.1.0,<4.3"]
+mujoco = ["unilab[mujoco]==1.7.0"]
 video = ["imageio", "imageio-ffmpeg", "pillow"]
 viewer = ["viser>=1.1,<2", "trimesh>=4.0"]
 

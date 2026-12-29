@@ -4,6 +4,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.13-green.svg)](pyproject.toml)
 [![UniLab](https://img.shields.io/badge/UniLab-1.7.0_TorchEnv_Direct-blueviolet.svg)](pyproject.toml)
+[![UniLab MBA](https://img.shields.io/badge/UniLab-1.7.0_MBA_Reference-10b981.svg)](docs/UNILAB_MBA.md)
 [![Robots](https://img.shields.io/badge/Robots-G1_29DoF_%7C_T800_25DoF-orange.svg)](configs/)
 
 **Official Project Page**: [https://flashmimic.github.io](https://flashmimic.github.io)
@@ -37,7 +38,7 @@
 
 ---
 
-## Benchmark Summary
+## Benchmark Summary (Research `TrainingEngine` Reference)
 
 > **Scope & Zero-Weights Policy**: **Pretrained model checkpoints are not included in this initial release and will be published in a future release.** This repository provides the full **From Scratch (Zero-to-One)** pipeline — from upstream public datasets (BONES-SEED, LAFAN1, GRAIL) and bundled pure-ID blacklists/splits/EMR configs through 50 Hz motion-store preparation, deterministic 4,096-prototype `core_index.json` generation, training, evaluation, ONNX export, CPU MuJoCo Sim2Sim, interactive Viser playback, and C++17 G1 deployment. Paper metrics in Tables 1–3 were measured on the research training engine under the frozen evaluation protocol; see [`docs/DATA_PREPARATION.md`](docs/DATA_PREPARATION.md) for canonical corpus hashes and provenance details.
 
@@ -128,11 +129,13 @@ All G1 derivative presets inherit from [`configs/g1_default.yaml`](configs/g1_de
 - [`configs/g1_rtx5090_32gb.yaml`](configs/g1_rtx5090_32gb.yaml) & [`configs/g1_rtx4090_24gb.yaml`](configs/g1_rtx4090_24gb.yaml) — Single-GPU consumer presets (`cpu_pinned` UVA, `>= 64 GiB` host RAM)
 - [`configs/g1_l40s_45gb.yaml`](configs/g1_l40s_45gb.yaml) & [`configs/g1_rtx4090_48gb.yaml`](configs/g1_rtx4090_48gb.yaml) — Workstation templates (`cpu_pinned` UVA, `>= 96 GiB` host RAM, `230,850` updates)
 - [`configs/t800_default.yaml`](configs/t800_default.yaml) — **EngineAI T800 (25-DoF)** default recipe (`1× H200`, `90 min` / `261,000`, EMA)
+- [`configs/g1_unilab_mba.yaml`](configs/g1_unilab_mba.yaml) & [`configs/t800_unilab_mba.yaml`](configs/t800_unilab_mba.yaml) — **UniLab 1.7.0 MBA** reference baselines (`ManagerBasedRLEnv`, auto-selects `--backend mba`; see [`docs/UNILAB_MBA.md`](docs/UNILAB_MBA.md))
 
 0-GPU config validation examples:
 
 ```bash
 uv run flashmimic-train --config configs/g1_default.yaml --output-dir runs/g1_default --validate-only
+uv run flashmimic-train --config configs/g1_unilab_mba.yaml --output-dir runs/g1_unilab_mba --validate-only
 uv run flashmimic-train --config configs/g1_terrain.yaml --terrain-pack data/demo_terrain.npz --output-dir runs/g1_terrain --validate-only
 uv run flashmimic-train --config configs/t800_default.yaml --output-dir runs/t800_default --validate-only
 ```
@@ -195,7 +198,7 @@ FlashMimic/
 │       ├── assets/             # Unitree G1 29-DoF & EngineAI T800 25-DoF MJCF templates (meshes external)
 │       ├── cli/                # CLIs (train, eval, export, sim2sim, prepare-data, download-weights)
 │       ├── data/               # Motion manifest & mmap sidecar utilities
-│       ├── engine/             # MJWarp >=4.1.0 engine, UniLab TorchEnv Direct wrapper, curriculum scheduler & runner
+│       ├── engine/             # MJWarp >=4.1.0 engine, UniLab TorchEnv Direct & ManagerBasedRLEnv (MBA), scheduler & runner
 │       ├── evaluation/         # Evaluation harness, Strict/SuperMimic protocols, GMT metrics
 │       ├── robots/             # Unified RobotSpec definitions (Unitree G1 & EngineAI T800)
 │       └── tasks/              # Shared constants, analytical 12-box terrain, and CPU-pinned UVA motion table
@@ -208,7 +211,7 @@ FlashMimic/
 ## UniLab Ecosystem Compatibility
 
 - **`main` (Default)**: Packaged for **UniLab `TorchEnv` (Direct mode)** on official PyPI `unilab==1.7.0` and `unisim-core==2.11.1` (`mujoco>=4.1.0,<4.3`, `mujoco-warp>=4.1.0,<4.3`), with idempotent `unilab.tasks` registration (`FlashMimicDirectG1Tracking`, `FlashMimicDirectT800Tracking`).
-- **`mba` (Separate Branch)**: Standard **UniLab Manager-Based Architecture (MBA)** reference implementation lives exclusively on the standalone `mba` branch so `main` stays minimal and free of manager-based wrapper code.
+- **`mba` (This Branch)**: Standalone **UniLab Manager-Based Architecture (MBA)** reference implementation (`ManagerBasedRLEnv`) built directly on top of `main`. See [`docs/UNILAB_MBA.md`](docs/UNILAB_MBA.md).
 
 ## Documentation
 
@@ -216,6 +219,7 @@ FlashMimic/
 - [Installation Guide](docs/INSTALLATION.md)
 - [Data Preparation Guide](docs/DATA_PREPARATION.md)
 - [Training & Evaluation Guide](docs/TRAINING_AND_EVAL.md)
+- [UniLab MBA Reference Guide](docs/UNILAB_MBA.md)
 - [Unitree G1 Deployment Guide](docs/DEPLOYMENT_G1.md)
 - [Agent Skill Reference](.agents/skills/flashmimic/SKILL.md)
 - [Pretrained Weights Registry](weights/README.md)

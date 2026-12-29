@@ -2,10 +2,8 @@
 
 from importlib.metadata import version
 import os
-from pathlib import Path
 import re
 import threading
-from xml.etree import ElementTree as ET
 
 import mujoco as mj
 import mujoco_warp as mw
@@ -13,13 +11,18 @@ import numpy as np
 import torch
 import warp as wp
 
-from flashmimic.robots import G1, REGISTERED_ROBOT_SPECS, T800, from_cfg
+from flashmimic.assets.mjcf import (
+    DEFAULT_FUTURE_OFFSETS as DEFAULT_FUTURE_OFFSETS,
+    FINE_REWARD_MODES as FINE_REWARD_MODES,
+    MULTISCALE_1S_FUTURE_OFFSETS as MULTISCALE_1S_FUTURE_OFFSETS,
+    extract_drive as extract_drive,
+    prepare_mjcf_xml as prepare_mjcf_xml,
+    resolve_future_offsets as resolve_future_offsets,
+)
+from flashmimic.robots import G1, REGISTERED_ROBOT_SPECS, from_cfg
 
 from . import mdp
 
-DEFAULT_FUTURE_OFFSETS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-MULTISCALE_1S_FUTURE_OFFSETS = (1, 2, 3, 5, 8, 12, 18, 26, 37, 50)
-FINE_REWARD_MODES = {"off": 0, "dual": 1, "dual_ee": 2}
 MIN_MUJOCO_VERSION = (4, 1, 0)
 
 
@@ -43,15 +46,6 @@ def _require_mj_mjw_version(
     if mj_ver < min_ver or mjw_ver < min_ver:
         req = ".".join(str(x) for x in min_ver)
         raise RuntimeError(f"require MJ/MJW >= {req} (got mujoco={mj_raw}, mujoco-warp={mjw_raw})")
-
-
-def resolve_future_offsets(raw=None):
-    if raw is None:
-        return DEFAULT_FUTURE_OFFSETS
-    vals = tuple(int(x) for x in raw)
-    if len(vals) != 10 or vals[0] < 1 or any(b <= a for a, b in zip(vals, vals[1:])):
-        raise ValueError(f"invalid future_frame_offsets: {raw!r}")
-    return vals
 
 
 def layout(names, spec=None):
@@ -79,120 +73,6 @@ def layout(names, spec=None):
         block(axes, flip)
         block(axes, flip)
     return perm, sign
-
-
-def _inline_mjcf_includes(root: ET.Element, base_dir: Path) -> None:
-    i = 0
-    while i < len(root):
-        child = root[i]
-        if child.tag == "include":
-            rel = child.get("file")
-            if not rel:
-                raise ValueError("MJCF <include> missing file attribute")
-            inc_path = (base_dir / rel).resolve()
-            inc_root = ET.parse(inc_path).getroot()
-            _inline_mjcf_includes(inc_root, inc_path.parent)
-            root.remove(child)
-            children = list(inc_root)
-            for offset, sub in enumerate(children):
-                root.insert(i + offset, sub)
-            i += len(children)
-        else:
-            i += 1
-
-
-def prepare_mjcf_xml(
-    xml,
-    action,
-    trim=False,
-    terrain_box_slots=0,
-    spec=None,
-    *,
-    disable_sensors=False,
-    prune_self_collision=False,
-):
-    """Apply FlashMimic sole contact priority and optional trim/terrain/opt-in MJCF slots."""
-    from .mjcf_opt import append_terrain_box_slots, apply_mjcf_simplifications
-
-    if (
-        isinstance(terrain_box_slots, bool)
-        or not isinstance(terrain_box_slots, int)
-        or not (0 <= terrain_box_slots <= 12)
-    ):
-        raise ValueError(f"invalid terrain_box_slots: {terrain_box_slots!r}")
-    spec = from_cfg(action if spec is None else spec)
-    xml_path = Path(xml)
-    tree = ET.parse(xml_path)
-    _inline_mjcf_includes(tree.getroot(), xml_path.parent)
-    if spec is G1:
-        for side in ("left", "right"):
-            body = tree.find(f".//body[@name='{side}_ankle_roll_link']")
-            for cls, count in (("foot", 4), ("foot_capsule", 7)):
-                sole = body.findall(f"geom[@class='{cls}']")
-                if len(sole) != count:
-                    raise ValueError(f"{side} sole layout {cls}")
-                for geom in sole:
-                    geom.set("priority", "1")
-        if trim:
-            for side in ("left", "right"):
-                name = side + "_linkage_brace_collision"
-                (body,) = tree.findall(f".//geom[@name='{name}']/..")
-                body.remove(body.find(f"geom[@name='{name}']"))
-    elif spec is T800:
-        for body_name in spec.resolved_contact_foot_bodies:
-            body = tree.find(f".//body[@name='{body_name}']")
-            sole = [] if body is None else body.findall("geom")
-            if len(sole) != 3:
-                raise ValueError(f"{body_name} sole layout")
-            for geom in sole:
-                geom.set("priority", "1")
-    apply_mjcf_simplifications(
-        tree.getroot(),
-        spec,
-        disable_sensors=bool(disable_sensors),
-        prune_self_collision=bool(prune_self_collision),
-    )
-    append_terrain_box_slots(tree.getroot(), terrain_box_slots)
-    if action.get("actuator_profile") or action.get("foot_condim") is not None:
-        from .hardware_dr import apply_xml_overrides
-
-        apply_xml_overrides(tree, action)
-    return ET.tostring(tree.getroot(), encoding="unicode"), spec
-
-
-def extract_drive(m, action, spec=None):
-    """Validate an already-compiled MjModel against the FlashMimic plant & decoder contract."""
-    spec = from_cfg(action if spec is None else spec)
-    dof = spec.dof
-    names = [m.joint(int(j)).name for j in m.actuator_trnid[:, 0]]
-    if (
-        names != list(action["actuator_names"])
-        or tuple(names) != spec.joints
-        or (m.nq, m.nv, m.nu) != (7 + dof, 6 + dof, dof)
-        or m.opt.timestep != 0.005
-        or m.opt.integrator != mj.mjtIntegrator.mjINT_IMPLICITFAST
-    ):
-        raise ValueError("plant")
-    np.testing.assert_array_equal(m.actuator_trnid[:, 0], np.arange(1, dof + 1))
-    g0 = action.get("normalized_action_gain")
-    gmax = action.get("normalized_action_gain_max")
-    if (
-        action["normalized_action_mode"] != "reference_residual"
-        or g0 is None
-        or isinstance(g0, bool)
-        or not (0.5 <= float(g0) <= 4.5)
-        or gmax is None
-        or isinstance(gmax, bool)
-        or not (float(g0) <= float(gmax) <= 20.0)
-        or action["action_clip_value"] != 20.0
-    ):
-        raise ValueError("decoder")
-    spec.resolve_vff(action["reference_velocity_feedforward"])
-    scale = [action["scale"][j] for j in names]
-    return np.stack((
-        m.actuator_gainprm[:, 0], -m.actuator_biasprm[:, 2], *m.actuator_forcerange.T,
-        m.dof_armature[6:], scale, m.key("stand").qpos[7:],
-    ))
 
 
 def model(

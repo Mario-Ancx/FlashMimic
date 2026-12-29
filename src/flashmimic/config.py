@@ -34,6 +34,7 @@ from flashmimic.config_schema import (
     normalize_joint_pos_scale,
     reconcile_robot_and_task_declarations,
     validate_dotted_targets,
+    validate_engine_and_task_consistency,
 )
 from flashmimic.engine.schedule import TrainingScheduleConfig
 from flashmimic.tasks.constants import GROUND_GEOM_NAMES, GROUND_SUPPORT_BODY_NAMES
@@ -158,6 +159,7 @@ def validate_canonical_identifiers(cfg: Mapping[str, Any]) -> None:
             )
 
     validate_dotted_targets(cfg)
+    validate_engine_and_task_consistency(cfg)
 
 
 def _deep_merge(base: MutableMapping[str, Any], patch: Mapping[str, Any]) -> MutableMapping[str, Any]:

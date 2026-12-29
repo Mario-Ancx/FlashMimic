@@ -21,12 +21,18 @@ FlashMimic depends exclusively on official PyPI releases pinned in [`pyproject.t
 - `unisim-core==2.11.1` (official PyPI)
 - `mujoco>=4.1.0,<4.3` and `mujoco-warp>=4.1.0,<4.3` (via `uv sync --extra mjwarp`)
 
-Install with full MJWarp + UniLab Direct support:
+Install with full MJWarp + UniLab Direct & MBA support:
 
 ```bash
 git clone https://github.com/caozx1110/FlashMimic.git
 cd FlashMimic
 uv sync --extra mjwarp
+```
+
+To also run UniLab MBA environments locally on CPU via `MuJoCoBackend` (`unilab[mujoco]==1.7.0`):
+
+```bash
+uv sync --extra mjwarp --extra mujoco
 ```
 
 For CPU-only development, 0-GPU preflight checks, ONNX export, and native CPU MuJoCo Sim2Sim verification (without `mujoco-warp` / `warp`):
