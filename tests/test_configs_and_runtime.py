@@ -445,3 +445,132 @@ def test_training_runner_launches_with_core_index_without_sha_and_compact_valida
         ]
     )
     assert bad_rc == 2
+
+
+def test_g1_flat_blacklist_129785_source_to_129780_eligible_binding_preflight_and_runner(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exact 129,785-row source manifest + 129,780-row core.eligible (omitting 5 jump drops)
+    paired with real bundled configs/data/g1_flat_blacklist.json (350/350 match -> 129,430 active)
+    in BOTH --validate-only AND TrainingRunner/_build_verified_sampler without --source-core-sha256.
+    """
+    import torch
+    from flashmimic.engine.runner import TrainingRunner
+
+    bl_path = REPO_ROOT / "configs/data/g1_flat_blacklist.json"
+    bl_doc = json.loads(bl_path.read_text(encoding="utf-8"))
+    total_src = int(bl_doc["total_source_clips"])
+    dropped_src = {int(d["source_clip_id"]) for d in bl_doc["dropped_jump_clips"]}
+    assert total_src == 129785 and dropped_src == {11803, 36340, 101545, 125100, 125101}
+
+    src_name_by_idx = {
+        int(sid): str(cid)
+        for sid, cid in zip(bl_doc["source_clip_ids"], bl_doc["clip_ids"], strict=True)
+    }
+    for d in bl_doc["dropped_jump_clips"]:
+        src_name_by_idx[int(d["source_clip_id"])] = str(d["clip_id"])
+
+    clips = [
+        {"id": src_name_by_idx.get(i, f"clip_{i:06d}"), "num_frames": 3, "fps": 50}
+        for i in range(total_src)
+    ]
+    manifest_p = tmp_path / "manifest_129785.json"
+    manifest_p.write_text(json.dumps({"schema": "unilab.sonic.motion", "version": 1, "clips": clips}), encoding="utf-8")
+    manifest_sha = hashlib.sha256(manifest_p.read_bytes()).hexdigest()
+
+    eligible = [i for i in range(total_src) if i not in dropped_src]
+    assert len(eligible) == 129780
+    core_p = tmp_path / "core_v1.json"
+    core_p.write_text(json.dumps({"manifest": manifest_sha, "eligible": eligible, "core": [0, 100, 12189]}), encoding="utf-8")
+
+    # 1. --validate-only passes with exact 350 exclusions and 129,430 active clips (NO --source-core-sha256).
+    capsys.readouterr()
+    rc = train_cli.main(
+        [
+            "--config", "configs/g1_default.yaml",
+            "--motion-manifest", str(manifest_p),
+            "--core-index", str(core_p),
+            "--clip-blacklist", str(bl_path),
+            "--output-dir", str(tmp_path / "preflight_129785"),
+            "--validate-only",
+        ]
+    )
+    assert rc == 0
+    val_doc = json.loads(capsys.readouterr().out)
+    cm = val_doc["manifest"]["core_index_meta"]
+    assert cm["eligible_count"] == 129780
+    assert cm["excluded_clips"] == 350
+    assert cm["active_clips"] == 129430
+
+    # 2. TrainingRunner + _build_verified_sampler startup path matches preflight identically (129,430 active).
+    cfg = load_config(
+        "configs/g1_default.yaml",
+        motion_manifest=manifest_p,
+        core_index=core_p,
+        clip_blacklist=bl_path,
+        max_iterations=4,
+        output_dir=tmp_path / "run_129785",
+    )
+    res = validate_training_config(cfg, require_runnable=True)
+    ends_packed = np.arange(1, 129781, dtype=np.int64) * 3
+    ref_stub = torch.zeros((int(ends_packed[-1]), 3), dtype=torch.float32)
+    ref_stub[:, 2] = 0.78
+    assets = AssetSpec(backend="native", motion_ref=ref_stub, motion_ends=ends_packed, motion_manifest_path=manifest_p)
+    sampler, _ = _build_verified_sampler(res, ref_stub, ends_packed, assets, corpus_clip_ids=eligible, device="cpu")
+    assert type(sampler).__name__ == "PrototypeCriticalSampling"
+    assert sampler.num_total_clips == 129780
+    assert sampler.num_excluded_clips == 350
+    assert sampler.num_active_clips == 129430
+    # Ensure TrainingRunner.__init__ accepts the resolved config & verified sampler without source_core_sha256.
+    TrainingRunner(
+        res,
+        world=type("_W", (), {"sampler": sampler, "acc_weight": torch.zeros(1), "check": lambda self: None})(),
+        graph=type("_G", (), {"replay": lambda self: None})(),
+        agent=type("_A", (), {"env_steps": 0, "updates": 0, "learning_starts": 0, "learner": None})(),
+        prefill_to_learning_starts=False,
+    )
+
+    # 3. Auto-fallback WITHOUT --core-index on the 129,785-row source manifest also resolves 350/350 via source_clip_ids.
+    assert (
+        train_cli.main(
+            [
+                "--config", "configs/g1_default.yaml",
+                "--motion-manifest", str(manifest_p),
+                "--clip-blacklist", str(bl_path),
+                "--output-dir", str(tmp_path / "preflight_no_core"),
+                "--validate-only",
+            ]
+        )
+        == 0
+    )
+
+    # 4. Genuine name mismatch at source row 12189 (packed row 12188) MUST fail closed in BOTH preflight & runtime!
+    clips_bad = list(clips)
+    clips_bad[12189] = {"id": "wrong_clip_name_at_12189", "num_frames": 3, "fps": 50}
+    bad_manifest_p = tmp_path / "manifest_129785_bad.json"
+    bad_manifest_p.write_text(json.dumps({"schema": "unilab.sonic.motion", "version": 1, "clips": clips_bad}), encoding="utf-8")
+    bad_core_p = tmp_path / "core_v1_bad.json"
+    bad_core_p.write_text(
+        json.dumps({"manifest": hashlib.sha256(bad_manifest_p.read_bytes()).hexdigest(), "eligible": eligible, "core": [0, 100]}),
+        encoding="utf-8",
+    )
+    assert (
+        train_cli.main(
+            [
+                "--config", "configs/g1_default.yaml",
+                "--motion-manifest", str(bad_manifest_p),
+                "--core-index", str(bad_core_p),
+                "--clip-blacklist", str(bl_path),
+                "--output-dir", str(tmp_path / "preflight_bad"),
+                "--validate-only",
+            ]
+        )
+        == 2
+    )
+    cfg_bad = load_config("configs/g1_default.yaml", motion_manifest=bad_manifest_p, core_index=bad_core_p, clip_blacklist=bl_path)
+    with pytest.raises(ValueError, match="mismatch"):
+        validate_training_config(cfg_bad, require_runnable=True)
+    res_bad = validate_training_config(cfg_bad, verify_paths=False)
+    assets_bad = AssetSpec(backend="native", motion_ref=ref_stub, motion_ends=ends_packed, motion_manifest_path=bad_manifest_p)
+    with pytest.raises(ValueError, match="mismatch"):
+        _build_verified_sampler(res_bad, ref_stub, ends_packed, assets_bad, corpus_clip_ids=eligible, device="cpu")

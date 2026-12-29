@@ -1212,13 +1212,19 @@ def validate_training_config(
             if not resolved_bl_p.is_file():
                 raise FileNotFoundError(f"clip_blacklist_path not found: {resolved_bl_p}")
             m_file = motion_params.get("motion_file")
-            m_names_opt = _extract_manifest_clip_names(m_file) if isinstance(m_file, (str, Path)) else None
-            m_src_opt = _extract_manifest_clip_ids(m_file) if isinstance(m_file, (str, Path)) else None
+            m_names_opt, m_src_opt, elig_subset_opt = _resolve_manifest_blacklist_context(
+                m_file if isinstance(m_file, (str, Path)) else None,
+                core_index_path=resolved_core_path,
+                core_sha256=core_sha,
+                terrain_enabled=terrain_enabled,
+                sampler_fallback=sampler_fallback,
+            )
             bl_excluded_preview, verified_bl_sha = _resolve_clip_bl(
                 resolved_bl_p,
                 expected_sha256=bl_sha_expected,
                 manifest_clip_names=m_names_opt,
                 manifest_source_ids=m_src_opt,
+                eligible_source_ids=elig_subset_opt,
                 num_clips=len(m_names_opt) if m_names_opt is not None else None,
             )
 
@@ -1638,12 +1644,16 @@ def _validate_assets_before_world(resolved: ResolvedConfig, assets: AssetSpec) -
             )
 
 
-def _resolve_core_eligible_drop_ids(
-    resolved: ResolvedConfig,
+def _resolve_core_eligible_drop_ids_from_paths(
     manifest_path: Path | str,
+    core_index_path: Path | str | None,
+    *,
+    core_sha256: str | None = None,
+    terrain_enabled: bool = False,
+    sampler_fallback: bool = False,
 ) -> tuple[list[int] | None, list[int] | None]:
     """Return ``(drop_ids, eligible)`` when a manifest-bound core_index selects a strict sorted subset of manifest clips."""
-    if resolved.terrain_enabled or resolved.sampler_fallback or resolved.source_core_index is None:
+    if terrain_enabled or sampler_fallback or core_index_path is None:
         return None, None
     mpath = Path(manifest_path).expanduser().resolve()
     if not mpath.is_file():
@@ -1656,12 +1666,12 @@ def _resolve_core_eligible_drop_ids(
         return None, None
     num_manifest_clips = len(clips)
 
-    idx_path = Path(resolved.source_core_index).expanduser().resolve()
+    idx_path = Path(core_index_path).expanduser().resolve()
     if not idx_path.is_file():
         return None, None
     raw_idx = idx_path.read_bytes()
-    if resolved.source_core_sha256 is not None:
-        exp_sha = resolved.source_core_sha256.strip().lower()
+    if core_sha256 is not None:
+        exp_sha = core_sha256.strip().lower()
         actual_sha = hashlib.sha256(raw_idx).hexdigest()
         if actual_sha != exp_sha:
             raise ValueError(
@@ -1706,6 +1716,47 @@ def _resolve_core_eligible_drop_ids(
     elig_set = set(eligible)
     drop_ids = [i for i in range(num_manifest_clips) if i not in elig_set]
     return drop_ids, list(eligible)
+
+
+def _resolve_core_eligible_drop_ids(
+    resolved: ResolvedConfig,
+    manifest_path: Path | str,
+) -> tuple[list[int] | None, list[int] | None]:
+    return _resolve_core_eligible_drop_ids_from_paths(
+        manifest_path,
+        resolved.source_core_index,
+        core_sha256=resolved.source_core_sha256,
+        terrain_enabled=resolved.terrain_enabled,
+        sampler_fallback=resolved.sampler_fallback,
+    )
+
+
+def _resolve_manifest_blacklist_context(
+    manifest_path: Path | str | None,
+    *,
+    core_index_path: Path | str | None,
+    core_sha256: str | None = None,
+    terrain_enabled: bool = False,
+    sampler_fallback: bool = False,
+) -> tuple[list[str] | None, list[int] | None, list[int] | None]:
+    """Return ``(effective_names, effective_source_ids, eligible_subset)`` aligned to active packed rows."""
+    names = _extract_manifest_clip_names(manifest_path)
+    src_ids = _extract_manifest_clip_ids(manifest_path)
+    if manifest_path is None:
+        return names, src_ids, None
+    _, eligible_subset = _resolve_core_eligible_drop_ids_from_paths(
+        manifest_path,
+        core_index_path,
+        core_sha256=core_sha256,
+        terrain_enabled=terrain_enabled,
+        sampler_fallback=sampler_fallback,
+    )
+    if eligible_subset is not None:
+        if names is not None:
+            names = [names[i] for i in eligible_subset]
+        if src_ids is not None:
+            src_ids = [src_ids[i] for i in eligible_subset]
+    return names, src_ids, eligible_subset
 
 
 def _resolve_assets_motion(
@@ -1835,6 +1886,7 @@ def _resolve_configured_exclusions(
     *,
     corpus_clip_ids: Sequence[int] | None = None,
     manifest_clip_names: Sequence[str] | None = None,
+    eligible_source_ids: Sequence[int] | None = None,
     num_clips: int | None = None,
 ) -> tuple[set[int], str | None]:
     from flashmimic.config import resolve_config_path as _resolve_cfg_path
@@ -1869,6 +1921,7 @@ def _resolve_configured_exclusions(
             expected_sha256=mp.get("clip_blacklist_sha256") or fm.get("clip_blacklist_sha256"),
             manifest_clip_names=manifest_clip_names,
             manifest_source_ids=corpus_clip_ids,
+            eligible_source_ids=eligible_source_ids,
             num_clips=num_clips,
             require_manifest_names=num_clips is not None,
         )
@@ -1961,12 +2014,17 @@ def _build_verified_sampler(
     if expected_active is not None and (isinstance(expected_active, bool) or not isinstance(expected_active, int) or expected_active <= 0):
         raise ValueError(f"flashmimic.expected_active_clips must be positive int, got {expected_active!r}")
     frozen_mode = resolved.schedule_config.sampler_schedule_mode or "standard"
-    # Always keep manifest clip names and SHA-256 even when integer corpus_clip_ids exist so dual-evidence conflicts fail closed.
-    manifest_names = _extract_manifest_clip_names(assets.motion_manifest_path)
-    if manifest_names is not None and assets.motion_manifest_path is not None and len(manifest_names) != len(ends):
-        _, eligible_subset = _resolve_core_eligible_drop_ids(resolved, assets.motion_manifest_path)
-        if eligible_subset is not None and len(eligible_subset) == len(ends):
-            manifest_names = [manifest_names[i] for i in eligible_subset]
+    # Use the exact same manifest+eligible projection helper as validate_training_config so preflight & launch never diverge.
+    manifest_names, _, eligible_subset = _resolve_manifest_blacklist_context(
+        assets.motion_manifest_path,
+        core_index_path=resolved.source_core_index,
+        core_sha256=resolved.source_core_sha256,
+        terrain_enabled=resolved.terrain_enabled,
+        sampler_fallback=resolved.sampler_fallback,
+    )
+    if eligible_subset is not None and len(eligible_subset) != len(ends):
+        manifest_names = _extract_manifest_clip_names(assets.motion_manifest_path)
+        eligible_subset = None
     manifest_sha256: str | None = None
     if assets.motion_manifest_path is not None:
         mpath = Path(assets.motion_manifest_path).expanduser()
@@ -2003,6 +2061,7 @@ def _build_verified_sampler(
             resolved,
             corpus_clip_ids=flat_clip_ids,
             manifest_clip_names=flat_clip_names,
+            eligible_source_ids=eligible_subset,
             num_clips=len(flat_ends),
         )
         excl_arg = excl_set or None
@@ -2043,6 +2102,7 @@ def _build_verified_sampler(
         resolved,
         corpus_clip_ids=corpus_clip_ids,
         manifest_clip_names=manifest_names,
+        eligible_source_ids=eligible_subset,
         num_clips=len(ends),
     )
     excl_arg = excl_set or None

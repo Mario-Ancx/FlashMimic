@@ -49,7 +49,7 @@ FlashMimic bundles clean, pure-ID manifests (zero motion frames) directly inside
 
 | File | Robot | Count | SHA-256 | Purpose |
 | :--- | :---: | :---: | :---: | :--- |
-| [`configs/data/g1_flat_blacklist.json`](../configs/data/g1_flat_blacklist.json) | G1 (29-DoF) | `350` excluded (`+ 5` `>pi` jump drops) | `b86bb4ec9d72a77c451b2217922edee7208ceec179f34389a2c31a27dc72f567` | Excludes physically infeasible / elevated / penetrating clips from the `129,780`-clip packed store (`129,430` active flat clips) |
+| [`configs/data/g1_flat_blacklist.json`](../configs/data/g1_flat_blacklist.json) | G1 (29-DoF) | `350` excluded (`+ 5` `>pi` jump drops) | `b86bb4ec9d72a77c451b2217922edee7208ceec179f34389a2c31a27dc72f567` | Excludes physically infeasible / elevated / penetrating clips from the `129,780`-clip packed store (`129,430` active flat clips); carries both packed indices (`excluded_clips`) and source manifest rows (`source_clip_ids`) bound via `clip_ids` / `core.eligible` when the packed mmap omits the 5 dropped-jump rows |
 | [`configs/data/g1_actor_split_85_5_10.json`](../configs/data/g1_actor_split_85_5_10.json) | G1 (29-DoF) | `517` actors (`439 / 26 / 52`) | `4bd2d43c95aaf03f034cb037d2895e7ca3476ac95efcae701f094cf44653adf3` | Zero-leakage `85/5/10` actor split (`110,042 / 6,510 / 12,878` clips; 0 actor, clip-ID, or `_M` mirror-family overlap) |
 | [`configs/data/t800_blacklist.json`](../configs/data/t800_blacklist.json) | T800 (25-DoF) | `478` excluded | `73607b30f506f2bc7a929da62eec353faebce773730e33fc45bebe8b8c57d6fd` | Excludes SMPL source-corrupted and `>30 deg/frame` root-jump clips from the `129,778`-clip T800 corpus (`129,300` active) |
 

@@ -90,6 +90,7 @@ def resolve_clip_blacklist(
     expected_sha256: str | None = None,
     manifest_clip_names: Sequence[str] | None = None,
     manifest_source_ids: Sequence[int] | None = None,
+    eligible_source_ids: Sequence[int] | None = None,
     num_clips: int | None = None,
     require_manifest_names: bool = False,
 ) -> tuple[set[int], str]:
@@ -151,7 +152,7 @@ def resolve_clip_blacklist(
     except json.JSONDecodeError:
         as_rows = True
     if not as_rows and isinstance(parsed, dict):
-        if not any(k in parsed for k in (*_POS_LIST_KEYS, "clip_ids", "source_clip_ids")) and any(k in parsed for k in _ROW_KEYS):
+        if not any(k in parsed for k in (*_POS_LIST_KEYS, "clip_ids", "clip_names", "source_clip_ids")) and any(k in parsed for k in _ROW_KEYS):
             as_rows = True
     elif not as_rows and type(parsed) is int:
         as_rows = True
@@ -204,7 +205,7 @@ def resolve_clip_blacklist(
         raise ValueError(f"Unsupported blacklist JSON payload in {p}")
 
     pos_key = next((k for k in _POS_LIST_KEYS if k in parsed), None)
-    raw_names = parsed.get("clip_ids")
+    raw_names = parsed.get("clip_ids") if "clip_ids" in parsed else parsed.get("clip_names")
     raw_src = parsed.get("source_clip_ids")
     if pos_key is None and raw_names is None and raw_src is None:
         raise ValueError(f"Unrecognized blacklist JSON object keys in {p}: {sorted(parsed.keys())}")
@@ -217,7 +218,30 @@ def resolve_clip_blacklist(
     if pos_key is not None and has_names:
         if len(pos_list) != len(raw_names):
             raise ValueError(f"Blacklist {p} length mismatch: {pos_key} ({len(pos_list)}) vs clip_ids ({len(raw_names)})")
-        return _verify_pairs(list(zip(pos_list, raw_names, strict=True)), parsed.get("total_clips", parsed.get("total_packed_clips"))), actual_sha
+        raw_src_list = (
+            [_strict_int(x, label="blacklist source_clip_id") for x in raw_src]
+            if isinstance(raw_src, list) and len(raw_src) == len(raw_names)
+            else None
+        )
+        total_src = parsed.get("total_source_clips")
+        total_pack = parsed.get("total_clips", parsed.get("total_packed_clips"))
+        if (
+            manifest_clip_names is not None
+            and raw_src_list is not None
+            and type(total_src) is int
+            and len(manifest_clip_names) == int(total_src)
+            and total_pack != total_src
+        ):
+            return _verify_pairs(list(zip(raw_src_list, raw_names, strict=True)), total_src), actual_sha
+        if eligible_source_ids is not None and raw_src_list is not None:
+            for pos, expected_sid in zip(pos_list, raw_src_list, strict=True):
+                actual_sid = int(eligible_source_ids[pos]) if 0 <= pos < len(eligible_source_ids) else None
+                if actual_sid != expected_sid:
+                    raise ValueError(
+                        f"Blacklist {p} eligible/source_clip_id mismatch at packed row {pos}: "
+                        f"eligible maps to source row {actual_sid!r}, blacklist expects {expected_sid!r}"
+                    )
+        return _verify_pairs(list(zip(pos_list, raw_names, strict=True)), total_pack), actual_sha
     if has_names:
         if name_to_pos is None:
             raise ValueError(f"Name-only blacklist {p} requires manifest_clip_names")
