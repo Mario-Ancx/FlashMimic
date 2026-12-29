@@ -1,0 +1,102 @@
+{
+  "schema": "flashmimic.weights-manifest.v1",
+  "release_tag": "v0.2.0",
+  "status": "staged_pre_release",
+  "scope_note": "Pre-release placeholder manifest. Reference numbers below match the final 129,430-clip paper evaluation (research TrainingEngine; https://flashmimic.github.io). Per-artifact SHA-256 digests, download URLs, and single-checkpoint evaluation summaries will be populated upon public weight release.",
+  "models": [
+    {
+      "id": "flashmimic-g1-default-ema",
+      "description": "FlashMimic Unitree G1 29-DoF default policy (1.50 h on 1xH200, EMA weights — default)",
+      "config": "configs/g1_default.yaml",
+      "robot": "g1_29dof",
+      "method": "ema",
+      "paper_reference_clean129k": {
+        "seeds": 3,
+        "uni_pct": 99.97,
+        "strict_pct": 95.12,
+        "local_mm": 8.34,
+        "drift_mm": 56.0,
+        "lafan_pass": 795.7,
+        "lafan_strict": 538.3
+      },
+      "artifacts": [
+        {
+          "kind": "pytorch_actor_pack",
+          "filename": "flashmimic_g1_default_ema.pt",
+          "sha256": "TBD_ON_PUBLIC_RELEASE",
+          "url": "TBD",
+          "status": "staged_pre_release"
+        },
+        {
+          "kind": "onnx_policy",
+          "filename": "flashmimic_g1_default_ema.onnx",
+          "sha256": "TBD_ON_PUBLIC_RELEASE",
+          "url": "TBD",
+          "status": "staged_pre_release"
+        }
+      ]
+    },
+    {
+      "id": "flashmimic-g1-robust-swa",
+      "description": "FlashMimic +Strong-DR Unitree G1 29-DoF policy (1.50 h on 1xH200, SWA weights)",
+      "config": "configs/g1_robust.yaml",
+      "robot": "g1_29dof",
+      "method": "swa",
+      "paper_reference_clean129k": {
+        "seeds": 2,
+        "lafan_c7_combined_stress_strict": 309.5,
+        "lafan_c6_delay60ms_strict": 516.5
+      },
+      "artifacts": [
+        {
+          "kind": "pytorch_actor_pack",
+          "filename": "flashmimic_g1_robust_swa.pt",
+          "sha256": "TBD_ON_PUBLIC_RELEASE",
+          "url": "TBD",
+          "status": "staged_pre_release"
+        },
+        {
+          "kind": "onnx_policy",
+          "filename": "flashmimic_g1_robust_swa.onnx",
+          "sha256": "TBD_ON_PUBLIC_RELEASE",
+          "url": "TBD",
+          "status": "staged_pre_release"
+        }
+      ]
+    },
+    {
+      "id": "flashmimic-g1-robust-ema",
+      "description": "FlashMimic +Strong-DR Unitree G1 29-DoF policy (1.50 h on 1xH200, EMA weights)",
+      "config": "configs/g1_robust.yaml",
+      "robot": "g1_29dof",
+      "method": "ema",
+      "paper_reference_clean129k": {
+        "seeds": 2,
+        "uni_pct": 99.98,
+        "strict_pct": 94.65,
+        "local_mm": 8.65,
+        "drift_mm": 59.9,
+        "lafan_pass": 800.5,
+        "lafan_strict": 524.0,
+        "lafan_c6_delay60ms_strict": 519.0,
+        "lafan_c7_combined_stress_strict": 305.5
+      },
+      "artifacts": [
+        {
+          "kind": "pytorch_actor_pack",
+          "filename": "flashmimic_g1_robust_ema.pt",
+          "sha256": "TBD_ON_PUBLIC_RELEASE",
+          "url": "TBD",
+          "status": "staged_pre_release"
+        },
+        {
+          "kind": "onnx_policy",
+          "filename": "flashmimic_g1_robust_ema.onnx",
+          "sha256": "TBD_ON_PUBLIC_RELEASE",
+          "url": "TBD",
+          "status": "staged_pre_release"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,380 @@
+# FlashMimic-Real — Unitree G1 29-DoF Hardware-Deployment Recipe (3.00 h on 1xH200)
+# Extends the finalized FlashMimic training stack with physical hardware-transfer domain
+# randomization and smoothness regularization designed for direct real-robot deployment:
+#   - 5 ms substep ring action-delay queue (0..20 ms, target coverage 0.70 over [0.10, 0.45])
+#   - Compliant ground contact solref + torsional friction (foot_condim=4, foot_torsional_friction=0.005)
+#   - Joint-group actuator PD randomization, hardware torque-limit walls, and torso payload DR
+#   - Calibrated IMU gyro + per-joint velocity observation noise DR
+#   - Radian residual rate/acceleration, torque-rate, hip-yaw deadzone, fine hip tracking, and stance yaw-slip regularization
+#   - Decoder gain (2.0 / 3.2), reference velocity feedforward 0.032, target entropy -14.0, and min_log_temp=-6.35
+# Provenance: published 40/40 real-robot trials used the predecessor hardware-DR recipe; this preset
+# pairs the same hardware-DR and decoder contract with the finalized training stack (validated in Sim2Sim,
+# pending hardware update).
+
+flashmimic:
+  variant: g1_real
+  checkpoint_selection: ema
+  engine: flashmimic.engine
+  motion_table_storage: cuda
+  progress_clock: wall_clock
+  wall_clock_minutes: 180
+  updates_per_minute: 2565
+  schedule_steps: 461700
+  lr_scale: 1.25
+  ema_half_life_ratio: 0.02166
+  exact_reflection_equivariance: true
+  disable_sensors: true
+  prune_self_collision: true
+  fast_env: true
+  direct_mirror: true
+  fused_add_step: true
+  fast_pipeline: true
+  updates_per_env_step: 2
+  future_frame_offsets: [1, 2, 3, 5, 8, 12, 18, 26, 37, 50]
+  fine_local_reward: dual_ee
+  reward_reg_scale: 1.35
+  friction_stratified: [16, 0.22, 0.56, 0.85, 1.45]
+  control_delay_prob: 0.70
+  control_delay_prob_start: 0.20
+  control_delay_ramp: [0.10, 0.45]
+  wrist_load_dr: [0.25, 0.90]
+  acceleration_gate:
+    enabled: true
+    mode: tight
+    tau: 1.20
+    power: 4.0
+    w_min: 0.0
+    window_back: 4
+    window_fwd: 12
+    joint_acc_scale: 150.0
+    root_acc_scale: 9.81
+    root_ang_vel_scale: 4.5
+    airborne_foot_z: 0.16
+    tilt_r22_max: 0.65
+    gate_upright_swing_foot: true
+  physics_feasible_dr:
+    enabled: true
+    friction_cap: 0.85
+    wrist_speed_threshold: 4.5
+    grounded_foot_z: 0.12
+    ballistic_foot_z: 0.20
+    ballistic_r22_max: 0.60
+    takeoff_window: 15
+  excitation_sampling:
+    enabled: true
+    ang_vel_med: 3.0
+    ang_vel_high: 5.5
+    tilt_r22_med: 0.70
+    tilt_r22_air: 0.50
+    tilt_r22_inv: 0.0
+    airborne_foot_z: 0.16
+    power: 0.5
+    max_bin_boost: 100.0
+    blend_with_2d: 0.70
+    air_rot_requires_airborne: true
+    propagate_t3_to_clip: true
+  hardware_dr:
+    enabled: true
+    substep_delay_dr:
+      enabled: true
+      max_substeps: 4
+      target_cov: 0.70
+      start_cov: 0.20
+      ramp: [0.10, 0.45]
+      nonzero_weights: [1.0, 2.5, 2.5, 1.0]
+    geom_solref_dr:
+      enabled: true
+      hard_prob: 0.25
+      hard_solref: [0.02, 1.0]
+      timeconst_range: [0.02, 0.06]
+      dampratio_range: [0.50, 1.00]
+      torsional_scale_range: [0.2, 2.0]
+    actuator_pd_dr:
+      enabled: true
+      default_kp_range: [0.85, 1.15]
+      default_kd_range: [0.80, 1.25]
+      groups:
+        - joints: [left_ankle_roll_joint, right_ankle_roll_joint, waist_roll_joint]
+          kp_range: [0.85, 1.15]
+          kd_range: [0.45, 1.15]
+        - joints: [left_ankle_pitch_joint, right_ankle_pitch_joint, waist_pitch_joint]
+          kp_range: [0.85, 1.15]
+          kd_range: [0.85, 2.00]
+    actuator_forcerange_dr:
+      enabled: true
+      overrides:
+        left_hip_pitch_joint: 88.0
+        right_hip_pitch_joint: 88.0
+        left_ankle_pitch_joint: 50.0
+        right_ankle_pitch_joint: 50.0
+        left_ankle_roll_joint: 50.0
+        right_ankle_roll_joint: 50.0
+      scale_range: [0.85, 1.00]
+    torso_load_dr:
+      enabled: true
+      body: torso_link
+      prob: 1.0
+      min_kg: 0.0
+      max_kg: 4.0
+    obs_noise_dr:
+      enabled: true
+      gyro_std: 0.15
+      dq_std_by_joint:
+        left_hip_pitch_joint: 0.42
+        right_hip_pitch_joint: 0.42
+        left_hip_roll_joint: 0.48
+        right_hip_roll_joint: 0.48
+        left_hip_yaw_joint: 0.58
+        right_hip_yaw_joint: 0.58
+        left_knee_joint: 0.58
+        right_knee_joint: 0.58
+        left_ankle_pitch_joint: 0.55
+        right_ankle_pitch_joint: 0.55
+        left_ankle_roll_joint: 0.85
+        right_ankle_roll_joint: 0.85
+        waist_yaw_joint: 0.42
+        waist_roll_joint: 0.90
+        waist_pitch_joint: 0.42
+    smoothness_reward_dr:
+      enabled: true
+      q_rate_weight: 0.030
+      q_acc_weight: 0.015
+      tau_rate_weight: 0.15
+      default_tau_rate_mult: 0.25
+      joint_smooth_multipliers:
+        left_hip_roll_joint: 2.0
+        right_hip_roll_joint: 2.0
+        left_knee_joint: 2.0
+        right_knee_joint: 2.0
+        left_hip_yaw_joint: 2.0
+        right_hip_yaw_joint: 2.0
+        waist_roll_joint: 1.5
+        left_ankle_pitch_joint: 1.2
+        right_ankle_pitch_joint: 1.2
+        left_ankle_roll_joint: 1.2
+        right_ankle_roll_joint: 1.2
+      joint_tau_rate_multipliers:
+        left_hip_roll_joint: 2.0
+        right_hip_roll_joint: 2.0
+        left_knee_joint: 2.0
+        right_knee_joint: 2.0
+        left_hip_pitch_joint: 1.0
+        right_hip_pitch_joint: 1.0
+        left_ankle_pitch_joint: 1.0
+        right_ankle_pitch_joint: 1.0
+      hy_whip_weight: 0.40
+      hy_whip_deadzone_rad: 0.34906585
+      hy_hr_fine_extra_weight: 2.0
+      stance_yaw_slip_weight: 0.15
+      stance_force_thresh_n: 20.0
+      ref_scale_rad: 0.3507
+    settle_window_dr:
+      enabled: true
+      prob: 0.05
+      clip_start: -1
+      clip_count: 8
+      frame_max_offset: 10
+  sampler: PrototypeCriticalSampling
+  source_core_index: null  # Bind via --core-index / FLASHMIMIC_CORE_INDEX (verified against source_core_sha256)
+  source_core_sha256: 4e8f77d856ec9d938d8de17ad374d9dec072cebac02ffaa5293af33c837f159c
+  source_schedule_mode: hard_tail
+  clip_blacklist_path: null  # Optional external 350-clip clean-flat blacklist (--clip-blacklist)
+  clip_blacklist_sha256: 195f042f33a711a7f0655b1d660978790b0ee248a93c186997b2bdac9af56e53
+  expected_active_clips: 129430  # Cleaned flat corpus (129,780 - 350); relaxed under --allow-uniform-fallback
+  mjwarp_njmax: 768
+
+algo:
+  num_envs: 6144
+  batch_size: 8192
+  replay_buffer_n: 512
+  updates_per_step: 1
+  updates_per_env_step: 2
+  learning_starts: 98
+  policy_frequency: 1
+  max_iterations: 461700
+  gamma: 0.96
+  tau: 0.02
+  actor_lr: 0.000375
+  critic_lr: 0.000375
+  obs_normalization: true
+  critic_hidden_dim: 1024
+  critic_expansion: 2
+  num_atoms: 201
+  algo_params:
+    actor_config:
+      builder: flashmimic.algorithms.actors:build_resrms_actor
+      kwargs:
+        goal_dim: 730
+        hidden_dim: 1024
+        num_blocks: 3
+        alpha_init: 0.2
+        noise_zeta_mu: 2.0
+        noise_zeta_max: 16
+        goal_bottleneck: false
+        temporal_smoothness_weight: 0.015
+        hyperspherical_norm: true
+        hs_eps: 1.0e-06
+        hs_lerp_init: 0.2
+        exact_reflection_equivariance: true
+    actor_update_every: 1
+    actor_ema_half_lives: [10000]
+    critic_min_v: -5.0
+    critic_max_v: 15.0
+    reward_denominator_fixed: 1.58
+    learning_rate_init: 0.000125
+    learning_rate_peak: 0.000375
+    learning_rate_end: 3.125e-05
+    learning_rate_warmup_steps: 500
+    learning_rate_decay_steps: 461700
+    lr_cosine_power: 1.25
+    temperature_lr: 0.0008
+    temperature_lr_end: 5.0e-05
+    min_log_temp: -6.35
+    clamp_finite_rewards_in_replay: false
+    gamma_ramp:
+      start_iteration: 230850
+      end_iteration: 461700
+      final_gamma: 0.96
+    temp_target_entropy_anneal:
+      start: 138510
+      end: 415530
+      final: -14.0
+    vector_c51:
+      enabled: true
+      vector_reward_channels: true
+      num_channels: 4
+      causal_mask: false
+      foot_arm_start: 1.0
+      root_arm_start: 1.0
+      mask_start_step: 0
+      mask_end_step: 45000
+      entropy_channel_weights: [0.0, 1.0, 0.0, 0.0]
+      channel_gammas: [0.985, 0.96, 0.96, 0.96]
+      channel_reward_scales: [0.48, 1.0, 1.0, 1.0]
+      channel_v_bounds:
+        - [-5.0, 12.0]
+        - [-12.0, 12.0]
+        - [-8.0, 6.0]
+        - [-10.0, 6.0]
+      loss_reduction: mean
+    c51_per:
+      enabled: true
+      k_cand: 4
+      alpha: 0.6
+      alpha_start: 0.25
+      alpha_anneal_steps: 161595
+      beta_start: 0.4
+      beta_end: 1.0
+      beta_anneal_steps: 461700
+      eps: 1.0e-06
+      init_priority: 1.0
+      max_priority_clip: 10000.0
+      max_priority_decay: 0.999
+      dedup_candidates: true
+      is_log_weight_clip: 12.0
+      audit_interval: 10000
+    residual_action_acc_ramp:
+      start: 346275
+      end: 461700
+      terms:
+        residual_action_acc_l2:
+          initial: 0.0
+          final: -0.025
+    replay_batch_transform:
+      kwargs:
+        fused_cuda: false
+    n_step_replay_triton: true
+    compile_native_batch_norm: false
+    compile_in_graph_batch_norm: false
+    single_path_actor_next_obs: true
+    use_learner_cuda_graph: true
+    compile_actor_inference_cudagraph: true
+    compile_options:
+      triton.cudagraphs: false
+      max_autotune: true
+      fallback_random: true
+      emulate_precision_casts: true
+      max_autotune_gemm_backends: "ATEN,TRITON"
+
+action_overrides:
+  env.actions.joint_pos.normalized_action_gain: 2.0
+  env.actions.joint_pos.normalized_action_gain_max: 3.2
+  env.actions.joint_pos.reference_velocity_feedforward: 0.032
+  env.actions.joint_pos.foot_condim: 4
+  env.actions.joint_pos.foot_torsional_friction: 0.005
+
+env_overrides:
+  env.commands.motion.params.future_frame_offsets: [1, 2, 3, 5, 8, 12, 18, 26, 37, 50]
+  env.mjwarp_nconmax: 64
+  env.mjwarp_njmax: 768
+  env.fine_local_reward: dual_ee
+  env.reward_reg_scale: 1.35
+  env.friction_stratified: [16, 0.22, 0.56, 0.85, 1.45]
+  env.control_delay_prob: 0.70
+  env.control_delay_prob_start: 0.20
+  env.control_delay_ramp: [0.10, 0.45]
+  env.wrist_load_dr: [0.25, 0.90]
+
+critic_observations:
+  robot_body_support:
+    history_length: 4
+    params:
+      sensor_cfg: {name: contact_forces}
+      threshold: 1.0
+      include_log_force: true
+
+reward_overrides:
+  reward.tracking_vr_5point.func: tracking_wholebody_7point_multiscale_local
+  reward.tracking_vr_5point.params.std_wide: 0.3
+  reward.tracking_vr_5point.params.wide_fraction: 0.3
+  reward.tracking_vr_5point.params.distal_std: 0.075
+  reward.motion_anchor_displacement_xy.params.std: 0.2
+  reward.action_rate_l2.func: sonic_residual_action_rate_l2
+  reward.feet_acc.func: sonic_swing_gated_feet_acc_l2
+  reward.feet_acc.weight: -2.5e-6
+  reward.feet_acc.params.command_name: motion
+  reward.feet_acc.params.vel_std: 0.8
+  reward.upright_swing_foot_clearance_penalty:
+    func: upright_swing_foot_clearance_penalty
+    weight: -2.5
+    params:
+      command_name: motion
+      body_names: [left_ankle_roll_link, right_ankle_roll_link]
+      upright_anchor_z: 0.55
+      upright_temp: 0.04
+      swing_z_min: 0.12
+      swing_z_span: 0.08
+      clearance_margin: 0.02
+      smooth_l1_beta: 0.10
+      contact_z_threshold: 0.15
+      contact_force_scale: 25.0
+      contact_weight: 1.0
+      force_history: 4
+      z_weight: 0.5
+      ext3d_weight: 0.5
+      ext3d_margin: 0.03
+  reward.limb_segment_direction_cosine:
+    func: limb_segment_direction_cosine
+    weight: 1.0
+    params:
+      command_name: motion
+  reward.joint_limit.params.reference_aware: true
+  reward.joint_limit.params.command_name: motion
+  reward.joint_limit.params.reference_margin: 0.03
+  reward.joint_limit.params.hard_limit_margin: 0.02
+  reward.residual_action_acc_l2:
+    func: sonic_residual_action_acc_l2
+    weight: -0.025
+    params:
+      action_clip_value: 20.0
+
+training:
+  log_dir: runs/g1_real
+  log_interval: 20
+  replay_storage_dtype: float16
+  single_process_1g:
+    overlap_streams: true
+
+seeds:
+  seed0: 42
+  seed1: 43
