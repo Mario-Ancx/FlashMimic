@@ -221,6 +221,16 @@ FlashMimic/
 - [Agent Skill Reference](.agents/skills/flashmimic/SKILL.md)
 - [Pretrained Weights Registry](weights/README.md)
 
+## Acknowledgements
+
+FlashMimic builds upon and interfaces with the following open-source projects, research codebases, robot descriptions, and public datasets (see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for license terms and attribution notices):
+
+- **Frameworks & Simulation**: [UniLab](https://github.com/Motphys/UniLab) and [unisim](https://github.com/unilabsim/unisim) (`TorchEnv` Direct interface and `MjwarpBackend`), [MuJoCo](https://github.com/google-deepmind/mujoco) (native CPU Sim2Sim verification), and [MuJoCo Warp](https://github.com/google-deepmind/mujoco_warp) (GPU-accelerated batched physics simulation).
+- **Algorithmic Foundations & Tracking References**: [FlashSAC](https://github.com/Holiday-Robot/FlashSAC) and [SimBaV2](https://github.com/DAVIAN-Robotics/SimbaV2) (off-policy RL and hyperspherical residual network foundations), alongside [SONIC](https://github.com/NVlabs/GR00T-WholeBodyControl), [BeyondMimic (`whole_body_tracking`)](https://github.com/HybridRobotics/whole_body_tracking), and [SuperMimic](https://github.com/HybridRobotics/supermimic) (whole-body tracking conventions, future lookahead formulation, and evaluation protocols).
+- **Robot Descriptions, Retargeting & Deployment**: [Unitree RL Lab](https://github.com/unitreerobotics/unitree_rl_lab) (Unitree G1 29-DoF C++17 FSM deployment scaffold), [unitree_sdk2](https://github.com/unitreerobotics/unitree_sdk2) (low-level robot communication interface), [unitree_ros](https://github.com/unitreerobotics/unitree_ros) (Unitree G1 description and mesh source), and [EMR](https://github.com/Beat-in-our-hearts/EMR) (optional EngineAI T800 25-DoF SMPL-X retargeting; T800 MJCF template is BSD 3-Clause, see [`src/flashmimic/assets/t800/LICENSE.txt`](src/flashmimic/assets/t800/LICENSE.txt)).
+- **Inference & Visualization**: [ONNX Runtime](https://github.com/microsoft/onnxruntime) (static CPU and onboard G1 policy inference) and [Viser](https://github.com/viser-project/viser) (optional interactive 3D browser Sim2Sim viewer).
+- **Public Motion & Terrain Datasets** *(not redistributed)*: [BONES-SEED](https://huggingface.co/datasets/bones-studio/seed), [LAFAN1](https://github.com/ubisoft/ubisoft-laforge-animation-dataset) (Unitree G1 CSVs via [LAFAN1 Retargeting Dataset](https://huggingface.co/datasets/lvhaidong/LAFAN1_Retargeting_Dataset)), and [GRAIL](https://huggingface.co/datasets/nvidia/PhysicalAI-Robotics-Locomanipulation-GRAIL).
+
 ## Citation
 
 If you find FlashMimic useful in your research, please cite our preprint (arXiv identifier to be assigned upon publication):
@@ -233,6 +243,18 @@ If you find FlashMimic useful in your research, please cite our preprint (arXiv 
   year    = {2026},
   url     = {https://flashmimic.github.io},
   note    = {arXiv ID pending assignment.}
+}
+```
+
+FlashMimic is built on the [UniLab](https://github.com/Motphys/UniLab) ecosystem; please also consider citing UniLab:
+
+```bibtex
+@article{jia2026unilab,
+  title         = {UniLab: A Heterogeneous Architecture for Robot RL Beyond GPU-Dominant Paradigms},
+  author        = {Jia, Yufei and Cao, Zhanxiang and Yu, Mingrui and Zhang, Heng and Chen, Shenyu and Jiang, Dixuan and Li, Meng and Li, Xiaofan and Liu, Yiyang and Wu, Junzhe and Li, Zheng and Fang, XiLin and Tsui, Ting-Yu and Fu, Shengcheng and Li, Haoyang and Wang, Anqi and Wang, Zifan and Zhu, Dongjie and Cao, Chenyu and Huang, Zhenbiao and Zheng, Ziang and Lu, Jie and Ma, Xin and Wei, Zhengyang and Zhao, Xiang and Zhan, Tianyue and He, Ye and Chen, Yuxiang and Jiang, Yizhou and Li, Yue and Ge, Haizhou and Dong, Yuhang and Jia, Fan and Zhang, Ziheng and Zhang, Meng and Deng, Xiwa and Chen, Zhixing and Shao, Hanyang and Dong, Chenxin and Li, Yixuan and Chen, Yizhi and Chen, Bokui and Zhang, Kaifeng and Cui, Hanqing and Qin, Yusen and Huang, Ruqi and Han, Lei and Wang, Tiancai and Li, Xiang and Gao, Yue and Zhou, Guyue},
+  journal       = {arXiv preprint arXiv:2605.30313},
+  year          = {2026},
+  url           = {https://arxiv.org/abs/2605.30313}
 }
 ```
 
