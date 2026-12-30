@@ -30,7 +30,7 @@ The verifier uses standard YAML loading, fails only on genuinely broken configs 
 
 ## 2. Zero-Trust CPU MuJoCo Sim2Sim Verification & Interactive Viser Viewer (Gates 3 & 4)
 
-`flashmimic-sim2sim` (wrapping [`deploy/sim2sim_mujoco.py`](../deploy/sim2sim_mujoco.py)) and the optional interactive browser viewer [`deploy/sim2sim_viser.py`](../deploy/sim2sim_viser.py) (`uv sync --extra viewer`) share [`deploy/sim2sim_core.py`](../deploy/sim2sim_core.py) and enforce a strict zero-trust import boundary: they **never** import `torch`, `unilab`, `unisim`, or `mjwarp`. They execute ONLY native CPU `mujoco` + `onnxruntime` + `numpy`, honoring the exact `deploy.yaml` decoder and safety settings loaded by `State_FlashMimic.cpp`:
+`flashmimic-sim2sim` (wrapping [`deploy/sim2sim_mujoco.py`](../deploy/sim2sim_mujoco.py)) and the optional interactive browser viewer [`deploy/sim2sim_viser.py`](../deploy/sim2sim_viser.py) (`uv sync --extra mjwarp --extra viewer`, or `uv sync --extra viewer` on CPU-only installs) share [`deploy/sim2sim_core.py`](../deploy/sim2sim_core.py) and enforce a strict zero-trust import boundary: they **never** import `torch`, `unilab`, `unisim`, or `mjwarp`. They execute ONLY native CPU `mujoco` + `onnxruntime` + `numpy`, honoring the exact `deploy.yaml` decoder and safety settings loaded by `State_FlashMimic.cpp`. Note that CPU Sim2Sim **requires** `--mesh-dir` or `FLASHMIMIC_G1_MESH_DIR` pointing directly to the Unitree G1 `*.STL` mesh directory (omitting both exits with code `2`).
 
 ```bash
 flashmimic-sim2sim \
@@ -39,6 +39,10 @@ flashmimic-sim2sim \
   --mesh-dir "$FLASHMIMIC_G1_MESH_DIR" \
   --output-dir bundles/g1_default/sim2sim_report
 ```
+
+Default vs. opt-in guard acceptance semantics (`--safety-guard-mode {both,configured-only,guarded-only,raw-only}`, default `both`, exit code `0` only when all executed clip, `+73°` yaw, 3-direction push, latency, and active safety-pass checks complete without fault):
+- **Default export (`enable_joint_limit_clamp: false`, `enable_torque_guard: false`, `bad_orientation_limit_rad: 1.0`)**: Pass 1 runs unguarded (`raw`); Pass 2 runs the exported `deploy.yaml` profile (`configured_orientation_only`). Note that clips exceeding `bad_orientation_limit_rad: 1.0` (e.g., prone/supine ground-recovery clips such as `07`) will fault intentionally unless `bad_orientation_limit_rad: 0` or `null` is set for overhead-hoist testing.
+- **Opt-in Mode 5 guards (`--enable-joint-limit-clamp --enable-torque-guard` at export, or `--safety-guard-mode guarded-only` / `--force-safety-regression`)**: Clamps commands to conservative Mode 5 torque/joint-limit envelopes (`88 Nm` hip pitch, `35 Nm` ankle/waist). Under strict guards, dynamic clips can stop early as expected safety/tracking behavior rather than policy divergence (for example, `06` jump may hit `supermimic_root_z > 0.25 m` after ankle-torque clamping, `07` get-up may trigger `bad_orientation_fault > 1.0 rad`, and `08` continuous medley may trigger `safety_guard_fault` on SDK joint limits). Always inspect `termination_reason` rather than only the last CSV row, because telemetry is logged before `mj_step` while pre-inference IMU and decoder guard checks execute at the start of the next control step.
 
 Verification gates checked automatically:
 1. **Nominal & 45 s Continuous Medley Clips**: full-clip completion at `dt=0.005 × 4` substeps (`50 Hz`), joint RMSE, IMU roll/pitch RMSE, peak torque margin (including Unitree G1 Rev 1.0 Mode 5 `88 Nm` hip-pitch, `35 Nm` ankle/waist, and `5 Nm` wrist ratings).
@@ -54,8 +58,9 @@ Analyze 50 Hz CSV logs from either `flashmimic-sim2sim` or real Unitree G1 hardw
 
 ```bash
 python deploy/analyze_real_g1_log.py \
-  --csv bundles/g1_default/sim2sim_report/telemetry/01_walk_turn_steady.csv \
-  --output bundles/g1_default/sim2sim_report/analysis.json
+  bundles/g1_default/sim2sim_report/telemetry/*.csv \
+  --output-json bundles/g1_default/sim2sim_report/analysis.json \
+  --output-md bundles/g1_default/sim2sim_report/analysis.md
 ```
 
 Reports joint tracking RMSE, IMU tilt, peak torque utilization (`%` of actuator and Mode 5 G1 hardware limits), joint-limit margins, and Hann-windowed FFT Power Spectral Density (`<5 Hz`, `5–10 Hz`, `>10 Hz`) for joint acceleration, action acceleration, and estimated motor torque.
