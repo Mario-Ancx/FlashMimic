@@ -43,9 +43,63 @@ authors:
     given-names: Yufei
   - family-names: Gao
     given-names: Yue
-url: "https://flashmimic.github.io/"
+url: "https://arxiv.org/abs/2612.45543"
 repository-code: "https://github.com/caozx1110/FlashMimic"
 license: Apache-2.0
+identifiers:
+  - type: other
+    value: "arXiv:2612.45543"
+    description: "arXiv preprint identifier"
+preferred-citation:
+  type: article
+  title: "FlashMimic: Fast and Precise General Humanoid Motion Tracking with Model-Free RL"
+  authors:
+    - family-names: Cao
+      given-names: Zhanxiang
+    - family-names: Wang
+      given-names: Simiao
+    - family-names: Yu
+      given-names: Mingrui
+    - family-names: Huang
+      given-names: Jiaxi
+    - family-names: Qin
+      given-names: Liangyu
+    - family-names: Li
+      given-names: Xiaofan
+    - family-names: Zhan
+      given-names: Tianyue
+    - family-names: Li
+      given-names: Haoyang
+    - family-names: Yan
+      given-names: Liyun
+    - family-names: Zhang
+      given-names: Yang
+    - family-names: Zhu
+      given-names: Keqi
+    - family-names: Chen
+      given-names: Yizhi
+    - family-names: Fu
+      given-names: Shengcheng
+    - family-names: Huang
+      given-names: Chuxuan
+    - family-names: Zhong
+      given-names: Jiangwei
+    - family-names: Sun
+      given-names: Qiao
+    - family-names: Zhang
+      given-names: Chen
+    - family-names: Cui
+      given-names: Hanqing
+    - family-names: Jia
+      given-names: Yufei
+    - family-names: Gao
+      given-names: Yue
+  journal: "arXiv preprint arXiv:2612.45543"
+  year: 2026
+  url: "https://arxiv.org/abs/2612.45543"
+  identifiers:
+    - type: other
+      value: "arXiv:2612.45543"
 keywords:
   - humanoid
   - motion-tracking
