@@ -12,12 +12,21 @@
 
 **Official Project Page**: [https://flashmimic.github.io](https://flashmimic.github.io) &middot; **Paper**: [arXiv:2612.45543](https://arxiv.org/abs/2612.45543)
 
-**Authors**: Zhanxiang Cao<sup>1,2,\*</sup>, Simiao Wang<sup>3,\*</sup>, Mingrui Yu<sup>4,\*</sup>, Jiaxi Huang<sup>5</sup>, Liangyu Qin<sup>6</sup>, Xiaofan Li<sup>7</sup>, Tianyue Zhan<sup>1,2</sup>, Haoyang Li<sup>1,2</sup>, Liyun Yan<sup>1,2</sup>, Yang Zhang<sup>1</sup>, Keqi Zhu<sup>5,2</sup>, Yizhi Chen<sup>8,2</sup>, Shengcheng Fu<sup>8,2</sup>, Chuxuan Huang<sup>9,2</sup>, Jiangwei Zhong<sup>10</sup>, Qiao Sun<sup>10</sup>, Chen Zhang<sup>10</sup>, Hanqing Cui<sup>11,&dagger;</sup>, Yufei Jia<sup>12,&dagger;</sup>, Yue Gao<sup>1,2,&dagger;,&ddagger;</sup>
-
-<sup>1</sup>Shanghai Jiao Tong University &middot; <sup>2</sup>Shanghai Innovation Institute &middot; <sup>3</sup>Institute for AI Industry Research (AIR), Tsinghua University &middot; <sup>4</sup>University of California, Berkeley &middot; <sup>5</sup>Zhejiang University &middot; <sup>6</sup>Beihang University &middot; <sup>7</sup>Northeastern University &middot; <sup>8</sup>Tongji University &middot; <sup>9</sup>Fudan University &middot; <sup>10</sup>Lenovo Research &middot; <sup>11</sup>Motphys &middot; <sup>12</sup>Tsinghua University  
-<sup>\*</sup>Core contributors &middot; <sup>&dagger;</sup>Project advising &middot; <sup>&ddagger;</sup>Corresponding author
-
 **FlashMimic** is a single-GPU, off-policy model-free reinforcement learning (MFRL) framework for whole-body humanoid motion tracking, packaged as a unified single-package release for **UniLab `TorchEnv` (Direct mode)** (`unilab==1.7.0`, `unisim-core==2.11.1`, `mujoco>=4.1.0,<4.3`, `mujoco-warp>=4.1.0,<4.3`). Trained directly inside rigid-body physics for **1.50 hours on a single H200 GPU**, **FlashMimic (EMA, 3-seed mean)** tracks **129,430** whole-body clips at **99.97% fall-free survival**, **95.12% strict completion**, **8.34 mm local error**, and **56.0 mm global root drift** (**&minus;58.9%** lower root drift than equal-budget **PartyMimic** at `136.3 mm`). The same framework scales unsharded to consumer GPUs (`RTX 5090`, `RTX 4090 24 GB`), extends to elevation-aware terrain (`FlashMimic-Terrain`) and a second humanoid morphology (`EngineAI T800`), and deploys onto a physical Unitree G1 (`FlashMimic-Real`) without real-world fine-tuning.
+
+> [!TIP]
+> **Using an AI coding agent (Claude Code, Codex, Antigravity, etc.)?** Start with the bundled **FlashMimic Agent Skill** — [`.agents/skills/flashmimic/SKILL.md`](.agents/skills/flashmimic/SKILL.md) (plus `references/` and 0-GPU `scripts/`). It guides agents end-to-end through environment setup, data preparation, single-GPU 10-min / 1.5 h training, new-robot / terrain porting, evaluation audits, ONNX export, CPU MuJoCo / Viser Sim2Sim, and Unitree G1 preflight checks.
+>
+> **Copy-paste prompt:** *"Read `.agents/skills/flashmimic/SKILL.md` and walk me through setting up FlashMimic, running the 0-GPU contract check, preparing data, training on my GPU, and verifying ONNX + CPU MuJoCo Sim2Sim."*
+>
+> ```bash
+> # Quick 0-GPU contract & MJCF audit shipped with the skill
+> python3 .agents/skills/flashmimic/scripts/check_contract.py config configs/g1_default.yaml --require-runnable
+> python3 .agents/skills/flashmimic/scripts/check_contract.py mjcf src/flashmimic/assets/g1/scene_flashmimic.xml \
+>   --foot-bodies left_ankle_roll_link,right_ankle_roll_link \
+>   --support-bodies pelvis,left_ankle_roll_link,torso_link
+> python3 .agents/skills/flashmimic/scripts/check_eval.py /path/to/eval_summary.json --require-pd-aligned
+> ```
 
 ---
 
@@ -212,18 +221,6 @@ make cpp-test
 ```
 
 See [`DEPLOYMENT_G1.md`](docs/DEPLOYMENT_G1.md) and [`INTEGRATION.md`](deploy/unitree_rl_lab/INTEGRATION.md) for C++17 deployment and preflight details.
-
-### Advanced Verification & Agent Skill
-
-For 0-GPU MJCF contact audits, mirror-symmetry checks, and evaluation integrity checks, see [`.agents/skills/flashmimic/SKILL.md`](.agents/skills/flashmimic/SKILL.md):
-
-```bash
-python3 .agents/skills/flashmimic/scripts/check_contract.py config configs/g1_default.yaml --require-runnable
-python3 .agents/skills/flashmimic/scripts/check_contract.py mjcf src/flashmimic/assets/g1/scene_flashmimic.xml \
-  --foot-bodies left_ankle_roll_link,right_ankle_roll_link \
-  --support-bodies pelvis,left_ankle_roll_link,torso_link
-python3 .agents/skills/flashmimic/scripts/check_eval.py /path/to/eval_summary.json --require-pd-aligned
-```
 
 ---
 

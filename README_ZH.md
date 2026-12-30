@@ -12,12 +12,21 @@
 
 **官方主页**：[https://flashmimic.github.io](https://flashmimic.github.io) &middot; **论文**：[arXiv:2612.45543](https://arxiv.org/abs/2612.45543)
 
-**作者**：Zhanxiang Cao<sup>1,2,\*</sup>, Simiao Wang<sup>3,\*</sup>, Mingrui Yu<sup>4,\*</sup>, Jiaxi Huang<sup>5</sup>, Liangyu Qin<sup>6</sup>, Xiaofan Li<sup>7</sup>, Tianyue Zhan<sup>1,2</sup>, Haoyang Li<sup>1,2</sup>, Liyun Yan<sup>1,2</sup>, Yang Zhang<sup>1</sup>, Keqi Zhu<sup>5,2</sup>, Yizhi Chen<sup>8,2</sup>, Shengcheng Fu<sup>8,2</sup>, Chuxuan Huang<sup>9,2</sup>, Jiangwei Zhong<sup>10</sup>, Qiao Sun<sup>10</sup>, Chen Zhang<sup>10</sup>, Hanqing Cui<sup>11,&dagger;</sup>, Yufei Jia<sup>12,&dagger;</sup>, Yue Gao<sup>1,2,&dagger;,&ddagger;</sup>
-
-<sup>1</sup>上海交通大学 &middot; <sup>2</sup>上海创智学院 &middot; <sup>3</sup>清华大学智能产业研究院（AIR） &middot; <sup>4</sup>加州大学伯克利分校 &middot; <sup>5</sup>浙江大学 &middot; <sup>6</sup>北京航空航天大学 &middot; <sup>7</sup>东北大学 &middot; <sup>8</sup>同济大学 &middot; <sup>9</sup>复旦大学 &middot; <sup>10</sup>联想研究院 &middot; <sup>11</sup>Motphys &middot; <sup>12</sup>清华大学  
-<sup>\*</sup>核心贡献者 &middot; <sup>&dagger;</sup>项目指导 &middot; <sup>&ddagger;</sup>通讯作者
-
 **FlashMimic** 是一个面向人形机器人全身动作跟踪的单卡离策略无模型强化学习（MFRL）框架，基于官方 PyPI **UniLab `TorchEnv`（Direct 模式）**（`unilab==1.7.0`、`unisim-core==2.11.1`、`mujoco>=4.1.0,<4.3`、`mujoco-warp>=4.1.0,<4.3`）以统一单包形式发布。在刚体物理引擎中直接训练 **1.50 小时（单张 H200）** 后，**FlashMimic（EMA，3 种子均值）** 在 **129,430** 条全身动作上取得 **99.97% 无摔倒存活率**、**95.12% 严格完成率**、**8.34 mm 局部误差** 和 **56.0 mm 全局根部漂移**（较等预算 **PartyMimic** 的 `136.3 mm` 降低 **58.9%**）。同一套框架可不分片扩展至消费级单卡（`RTX 5090`、`RTX 4090 24 GB`），支持高程感知地形（`FlashMimic-Terrain`）与第二款人形本体（`EngineAI T800`），并可在无需真机微调的情况下部署到 **Unitree G1** 实体机器人（`FlashMimic-Real`）。
+
+> [!TIP]
+> **正在使用 AI 编程助手（Claude Code、Codex、Antigravity 等）？** 请直接加载仓库内置的 **FlashMimic Agent Skill** —— [`.agents/skills/flashmimic/SKILL.md`](.agents/skills/flashmimic/SKILL.md)（含 `references/` 与 0-GPU `scripts/`）。它提供一站式引导：环境配置、数据准备、单卡 10 分钟 / 1.5 小时训练、新本体 / 地形适配、评测核验、ONNX 导出、CPU MuJoCo / Viser Sim2Sim 以及 Unitree G1 上机预检。
+>
+> **可直接复制的提示词：** *“请阅读 `.agents/skills/flashmimic/SKILL.md`，带我完成 FlashMimic 环境安装、0-GPU 契约校验、数据准备、单卡训练以及 ONNX + CPU MuJoCo Sim2Sim 验证。”*
+>
+> ```bash
+> # 运行 Skill 自带的 0-GPU 契约、MJCF 与评测审计脚本
+> python3 .agents/skills/flashmimic/scripts/check_contract.py config configs/g1_default.yaml --require-runnable
+> python3 .agents/skills/flashmimic/scripts/check_contract.py mjcf src/flashmimic/assets/g1/scene_flashmimic.xml \
+>   --foot-bodies left_ankle_roll_link,right_ankle_roll_link \
+>   --support-bodies pelvis,left_ankle_roll_link,torso_link
+> python3 .agents/skills/flashmimic/scripts/check_eval.py /path/to/eval_summary.json --require-pd-aligned
+> ```
 
 ---
 
@@ -212,18 +221,6 @@ make cpp-test
 ```
 
 默认导出将 `enable_joint_limit_clamp` 与 `enable_torque_guard` 设为 `false`（保留 `bad_orientation_limit_rad: 1.0`）；如需开启保守 Mode 5 保护请显式传入 `--enable-joint-limit-clamp --enable-torque-guard`。C++17 部署与预检细节见 [`DEPLOYMENT_G1.md`](docs/DEPLOYMENT_G1.md) 与 [`INTEGRATION.md`](deploy/unitree_rl_lab/INTEGRATION.md)。
-
-### 进阶校验与 Agent Skill
-
-0-GPU MJCF 接触审计、镜像对称性检查与评测一致性校验见 [`.agents/skills/flashmimic/SKILL.md`](.agents/skills/flashmimic/SKILL.md)：
-
-```bash
-python3 .agents/skills/flashmimic/scripts/check_contract.py config configs/g1_default.yaml --require-runnable
-python3 .agents/skills/flashmimic/scripts/check_contract.py mjcf src/flashmimic/assets/g1/scene_flashmimic.xml \
-  --foot-bodies left_ankle_roll_link,right_ankle_roll_link \
-  --support-bodies pelvis,left_ankle_roll_link,torso_link
-python3 .agents/skills/flashmimic/scripts/check_eval.py /path/to/eval_summary.json --require-pd-aligned
-```
 
 ---
 
