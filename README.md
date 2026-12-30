@@ -1,6 +1,7 @@
 # FlashMimic: Fast and Precise General Humanoid Motion Tracking with Model-Free RL
 
 [![Project Page](https://img.shields.io/badge/Project_Page-flashmimic.github.io-0ea5e9.svg)](https://flashmimic.github.io)
+[![arXiv](https://img.shields.io/badge/arXiv-2612.45543-b31b1b.svg)](https://arxiv.org/abs/2612.45543)
 [![Hugging Face](https://img.shields.io/badge/Hugging_Face-G1_H200_1.5h_EMA-ffd21e.svg)](https://huggingface.co/caozx1110/FlashMimic)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.13-green.svg)](pyproject.toml)
@@ -8,7 +9,7 @@
 [![UniLab MBA](https://img.shields.io/badge/UniLab-1.7.0_MBA_Reference-10b981.svg)](docs/UNILAB_MBA.md)
 [![Robots](https://img.shields.io/badge/Robots-G1_29DoF_%7C_T800_25DoF-orange.svg)](configs/)
 
-**Official Project Page**: [https://flashmimic.github.io](https://flashmimic.github.io)
+**Official Project Page**: [https://flashmimic.github.io](https://flashmimic.github.io) &middot; **Paper**: [arXiv:2612.45543](https://arxiv.org/abs/2612.45543)
 
 **Authors**: Zhanxiang Cao<sup>1,2,\*</sup>, Simiao Wang<sup>3,\*</sup>, Mingrui Yu<sup>4,\*</sup>, Jiaxi Huang<sup>5</sup>, Liangyu Qin<sup>6</sup>, Xiaofan Li<sup>7</sup>, Tianyue Zhan<sup>1,2</sup>, Haoyang Li<sup>1,2</sup>, Liyun Yan<sup>1,2</sup>, Yang Zhang<sup>1</sup>, Keqi Zhu<sup>5,2</sup>, Yizhi Chen<sup>8,2</sup>, Shengcheng Fu<sup>8,2</sup>, Chuxuan Huang<sup>9,2</sup>, Jiangwei Zhong<sup>10</sup>, Qiao Sun<sup>10</sup>, Chen Zhang<sup>10</sup>, Hanqing Cui<sup>11,&dagger;</sup>, Yufei Jia<sup>12,&dagger;</sup>, Yue Gao<sup>1,2,&dagger;,&ddagger;</sup>
 
@@ -218,6 +219,7 @@ FlashMimic/
 ## Documentation
 
 - [Project Page](https://flashmimic.github.io)
+- [Paper (arXiv:2612.45543)](https://arxiv.org/abs/2612.45543)
 - [Pretrained Checkpoint (Hugging Face — G1 H200 1.5h EMA Sim2Sim)](https://huggingface.co/caozx1110/FlashMimic)
 - [Installation Guide](docs/INSTALLATION.md)
 - [Data Preparation Guide](docs/DATA_PREPARATION.md)
@@ -239,16 +241,18 @@ FlashMimic builds upon and interfaces with the following open-source projects, r
 
 ## Citation
 
-If you find FlashMimic useful in your research, please cite our preprint (arXiv identifier to be assigned upon publication):
+If you find FlashMimic useful in your research, please cite our paper:
 
 ```bibtex
 @article{cao2026flashmimic,
-  title   = {FlashMimic: Fast and Precise General Humanoid Motion Tracking with Model-Free RL},
-  author  = {Cao, Zhanxiang and Wang, Simiao and Yu, Mingrui and Huang, Jiaxi and Qin, Liangyu and Li, Xiaofan and Zhan, Tianyue and Li, Haoyang and Yan, Liyun and Zhang, Yang and Zhu, Keqi and Chen, Yizhi and Fu, Shengcheng and Huang, Chuxuan and Zhong, Jiangwei and Sun, Qiao and Zhang, Chen and Cui, Hanqing and Jia, Yufei and Gao, Yue},
-  journal = {arXiv preprint},
-  year    = {2026},
-  url     = {https://flashmimic.github.io},
-  note    = {arXiv ID pending assignment.}
+  title         = {FlashMimic: Fast and Precise General Humanoid Motion Tracking with Model-Free RL},
+  author        = {Cao, Zhanxiang and Wang, Simiao and Yu, Mingrui and Huang, Jiaxi and Qin, Liangyu and Li, Xiaofan and Zhan, Tianyue and Li, Haoyang and Yan, Liyun and Zhang, Yang and Zhu, Keqi and Chen, Yizhi and Fu, Shengcheng and Huang, Chuxuan and Zhong, Jiangwei and Sun, Qiao and Zhang, Chen and Cui, Hanqing and Jia, Yufei and Gao, Yue},
+  journal       = {arXiv preprint arXiv:2612.45543},
+  year          = {2026},
+  eprint        = {2612.45543},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.RO},
+  url           = {https://arxiv.org/abs/2612.45543}
 }
 ```
 
