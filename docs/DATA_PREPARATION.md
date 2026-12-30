@@ -61,7 +61,7 @@ FlashMimic bundles clean, pure-ID manifests (zero motion frames) directly inside
 
 ### 3.1 Build from Unmodified Upstream BONES-SEED (`bones-studio/seed`)
 
-Download the public BONES-SEED G1 120 Hz CSV archive (and optional `smpl_filtered` archive for T800 retargeting) from HuggingFace (`bones-studio/seed`), then run `flashmimic-prepare-data build` directly — no private selection files are required. By default `build` applies the exact 40-keyword parent/filename filter (`142,220 -> 129,785`), sorts strictly by case-sensitive motion ID (stem), uses the exact upstream `arange(0, (N_30 - 1) / 30, 1 / 50)` time grid and Gaussian `sigma=2` body velocity smoothing, and drops the 5 known `>pi` jump clips (`129,785 -> 129,780`):
+Download the public BONES-SEED G1 120 Hz CSV archive (and optional `smpl_filtered` archive for T800 retargeting) from HuggingFace (`bones-studio/seed`; gated dataset — accept the upstream terms and authenticate with HuggingFace before downloading, as anonymous requests return HTTP 401), then run `flashmimic-prepare-data build` directly — no private selection files are required. Plan roughly `~72 GiB` for the extracted 50 Hz `.npz` store plus `~72 GiB` for the contiguous `mmap` sidecar, in addition to the raw archive and temporary extraction space. By default `build` applies the exact 40-keyword parent/filename filter (`142,220 -> 129,785`), sorts strictly by case-sensitive motion ID (stem), uses the exact upstream `arange(0, (N_30 - 1) / 30, 1 / 50)` time grid and Gaussian `sigma=2` body velocity smoothing, and drops the 5 known `>pi` jump clips (`129,785 -> 129,780`):
 
 ```bash
 # Auto-discover upstream BONES-SEED G1 CSVs (120 Hz -> stride-4 30 Hz -> 50 Hz MuJoCo FK),
