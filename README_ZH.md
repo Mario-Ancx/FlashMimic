@@ -14,7 +14,7 @@
 
 **FlashMimic** 基于纯 **Model-Free RL**（**FlashSAC** + GPU 原生 **MuJoCo Warp**，构建于 [UniLab](https://github.com/Motphys/UniLab)）训练通用人形机器人全身动作跟踪策略——**不用 World Model，不用 BPTT，纯靠强化学习**直接在刚体物理引擎中端到端优化。单卡即可从 10 分钟消费级 GPU 快速训练一路扩展至 1.5 小时旗舰通用策略，覆盖 **129,430** 条全身动作。
 
-- **单卡极速训练**：单张 **RTX 4090 (24 GB)** 10 分钟即达 **99.77%** 存活率，单张 **H200** 10 分钟达 **99.95%** 存活率 / **9.84 mm** 局部误差；**H200 1.50 小时**训练可在 129,430 条动作上达到 **99.97%** 存活率、**95.12%** 严格通过率、**8.34 mm** 局部误差与 **56.0 mm** 全局漂移。
+- **单卡极速训练**：单张 **RTX 4090 (24 GB)** 10 分钟即达 **99.77%** 存活率，单张 **H200** 10 分钟达 **99.95% / 92.84%** 严格通过率、15 分钟即达 **99.95% / 94.22% / 9.16 mm**；**H200 1.50 小时**训练可在 129,430 条动作上达到 **99.97%** 存活率、**95.12%** 严格通过率、**8.34 mm** 局部误差与 **56.0 mm** 全局漂移。
 - **长时域全局漂移降低 1.9×–3.3×**：直接在真实刚体物理中优化，没有代理动力学模型的累积误差——全局漂移较等预算 PartyMimic 降低 **58.9%**（`56.0 mm` vs `136.3 mm`），跨基准普遍降低 **1.9×–3.3×**（同时，世界模型在仰卧起身等强接触恢复任务上仍具存活优势）。
 - **复杂地形、强扰动与多机型支持**：自然扩展至复杂地形（`FlashMimic-Terrain`，GRAIL-20 **97.5%** / 未见地形 **95.8%**）、强扰动鲁棒训练（`+Strong-DR`）与多机型支持（**Unitree G1 29-DoF / EngineAI T800 25-DoF**，T800 存活率 **99.68%**）。
 - **零样本 Unitree G1 真机部署**：开箱提供静态 ONNX 导出、CPU MuJoCo Sim2Sim 一致性校验（误差 `< 2×10⁻⁶`）、交互式 Viser 可视化，以及经 **40/40** 次零摔倒实测验证的 C++17 `unitree_rl_lab` 状态机（板载 CPU `2.65 ms`）。
@@ -103,17 +103,18 @@
 
 注：长时训练（`RTX 4090 24 GB`，`6.11 h`，`19.21 GiB`）达 `99.98%` Uni / `94.72%` Strict / `8.43 mm` L / `56.4 mm` Drift / `61.91%` LAFAN Strict / `1.14 ms` CPU。内存要求与预设时钟详见 [`TRAINING_AND_EVAL.md`](docs/TRAINING_AND_EVAL.md)。
 
-### 3. 10 分钟极速预设（`1× H200` / `1× RTX 4090 24 GB`，可选启用）
+### 3. 10–15 分钟极速预设（`1× H200` / `1× RTX 4090 24 GB`，可选启用）
 
-三套可选极速预设启用了去重 FP16 紧凑回放、单批 BatchNorm Critic、Hadamard 分块等变 Actor（`paired_1x`）、按墙钟推进的调度器以及空中翻转课程（标准预设中默认不启用）：
+四套可选极速预设启用了去重 FP16 紧凑回放、单批 BatchNorm Critic、Hadamard 分块等变 Actor（`paired_1x`）、按墙钟推进的调度器以及空中翻转课程（标准预设中默认不启用）：
 
 | 预设 | 硬件 · 时长 | `n` | 显存 | Uni (%) | Strict (%) | L | Drift | LAFAN Str. | 空翻 | Sim2Sim |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| [`g1_h200_15m.yaml`](configs/g1_h200_15m.yaml) | `H200 · 15 m` | 3 | `124.6G` | `99.95` | `94.22` | `9.16` | `70.4` | `59.82%` | `50.7/58` | `8/8` (`<2e-6`) |
 | [`g1_h200_10m.yaml`](configs/g1_h200_10m.yaml) | `H200 · 10 m` | 3 | `110.4G` | `99.95` | `92.84` | `9.84` | `78.4` | `56.46%` | `49.7/58` | `8/8` (`<2e-6`) |
 | [`g1_rtx4090_15m.yaml`](configs/g1_rtx4090_15m.yaml) | `4090 · 15 m` | 1 | `18.6G` | `99.86` | `90.03` | `10.96` | `92.4` | `48.38%` | `50/58` | `8/8` (`1.4e-6`) |
 | [`g1_rtx4090_10m.yaml`](configs/g1_rtx4090_10m.yaml) | `4090 · 10 m` | 2 | `18.7G` | `99.77` | `88.50` | `11.88` | `105.4` | `45.54%` | `46.0/58`* | `8/8` (`1.3e-6`) |
 
-\* `g1_rtx4090_10m.yaml` 最高达 `50/58` 空翻（双种子均达 `28/28` 后空翻）。替换 `--config` 即可运行 `g1_rtx4090_15m.yaml` 或 `g1_h200_10m.yaml`。
+\* `g1_rtx4090_10m.yaml` 最高达 `50/58` 空翻（双种子均达 `28/28` 后空翻）；`g1_h200_15m.yaml` 全部 3 种子均达 `28/28` 后空翻与 `42/42` 基础空翻，LAFAN1 存活率达 `93.08%`。替换 `--config` 即可运行 `g1_rtx4090_15m.yaml`、`g1_h200_10m.yaml` 或 `g1_h200_15m.yaml`。
 
 ```bash
 uv run flashmimic-train --config configs/g1_rtx4090_10m.yaml \
@@ -174,7 +175,7 @@ uv run flashmimic-export --checkpoint runs/my_g1/actor_ema.pt --output-dir bundl
 - [`g1_real.yaml`](configs/g1_real.yaml) — **`FlashMimic-Real`** 真机部署 DR 预设（`1× H200 · 3.0 h`）
 - [`g1_terrain.yaml`](configs/g1_terrain.yaml) — **`FlashMimic-Terrain`**（`1× H200 · 1.5 h`；传入 `--terrain-pack` 自动启用）
 - [`g1_rtx5090_32gb.yaml`](configs/g1_rtx5090_32gb.yaml) 与 [`g1_rtx4090_24gb.yaml`](configs/g1_rtx4090_24gb.yaml) — 单卡消费级 GPU 预设（`cpu_pinned` UVA，`>= 64 GiB` 内存）
-- [`g1_rtx4090_10m.yaml`](configs/g1_rtx4090_10m.yaml)、[`g1_rtx4090_15m.yaml`](configs/g1_rtx4090_15m.yaml) 与 [`g1_h200_10m.yaml`](configs/g1_h200_10m.yaml) — 可选 10–15 分钟极速预设
+- [`g1_rtx4090_10m.yaml`](configs/g1_rtx4090_10m.yaml)、[`g1_rtx4090_15m.yaml`](configs/g1_rtx4090_15m.yaml)、[`g1_h200_10m.yaml`](configs/g1_h200_10m.yaml) 与 [`g1_h200_15m.yaml`](configs/g1_h200_15m.yaml) — 可选 10–15 分钟极速预设
 - [`g1_l40s_45gb.yaml`](configs/g1_l40s_45gb.yaml) 与 [`g1_rtx4090_48gb.yaml`](configs/g1_rtx4090_48gb.yaml) — 工作站预设（`cpu_pinned` UVA，`>= 96 GiB` 内存）
 - [`t800_default.yaml`](configs/t800_default.yaml) — **EngineAI T800 (25-DoF)**（`1× H200 · 1.5 h`）
 
