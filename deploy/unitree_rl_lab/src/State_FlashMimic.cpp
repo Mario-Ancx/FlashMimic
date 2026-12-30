@@ -1155,16 +1155,17 @@ void State_FlashMimic::enter()
                 std::array<float, flashmimic::kNumJoints> q0_ref_sdk{};
                 for (size_t j = 0; j < flashmimic::kNumJoints; ++j) {
                     q0_ref_sdk[j] = frame0.q_ref_policy[flashmimic::kJointToPolicy[j]];
+                    if (!std::isfinite(q0_start[j]) || !std::isfinite(q0_ref_sdk[j])) {
+                        spdlog::error(
+                            "[State_FlashMimic:{}] Non-finite startup pose prevented safe lead-in computation; entering Passive.",
+                            state_name_);
+                        fault_triggered_.store(true, std::memory_order_release);
+                        return;
+                    }
                 }
                 const uint32_t required_lead_in_steps =
-                    flashmimic::compute_safe_lead_in_steps(q0_start, q0_ref_sdk, step_dt_);
-                if (required_lead_in_steps == 0u) {
-                    spdlog::error(
-                        "[State_FlashMimic:{}] Non-finite startup pose prevented safe lead-in computation; entering Passive.",
-                        state_name_);
-                    fault_triggered_.store(true, std::memory_order_release);
-                    return;
-                }
+                    flashmimic::compute_safe_lead_in_steps(
+                        q0_start, q0_ref_sdk, step_dt_, flashmimic::kDefaultMaxLeadInVelRadS, 0u);
                 const uint32_t lead_in_steps = std::max(configured_lead_in_steps, required_lead_in_steps);
 
                 controller_->reset_safety_guard_state();
@@ -1201,7 +1202,7 @@ void State_FlashMimic::enter()
                         last_valid_q_sdk_ = safe.joint_pos_target_sdk;
                     }
                     std::this_thread::sleep_until(next_tick);
-                    next_tick += dt;
+                    next_tick = std::max(next_tick + dt, clock::now());
                 }
                 if (fault_triggered_.load(std::memory_order_acquire) ||
                     !policy_thread_running_.load(std::memory_order_acquire)) {
@@ -1272,7 +1273,7 @@ void State_FlashMimic::enter()
                     ++pr_done;
 
                     std::this_thread::sleep_until(next_tick);
-                    next_tick += dt;
+                    next_tick = std::max(next_tick + dt, clock::now());
                 }
                 if (fault_triggered_.load(std::memory_order_acquire) ||
                     !policy_thread_running_.load(std::memory_order_acquire)) {
@@ -1351,7 +1352,7 @@ void State_FlashMimic::enter()
                 ++total_logged_steps;
 
                 std::this_thread::sleep_until(next_tick);
-                next_tick += dt;
+                next_tick = std::max(next_tick + dt, clock::now());
             }
 
             // Phase D: Closed-loop upright stand-up settle to FixStand posture for smooth
@@ -1420,7 +1421,7 @@ void State_FlashMimic::enter()
                     ++total_logged_steps;
 
                     std::this_thread::sleep_until(next_tick);
-                    next_tick += dt;
+                    next_tick = std::max(next_tick + dt, clock::now());
                 }
             }
 

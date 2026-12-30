@@ -254,6 +254,12 @@ void test_cosine_lead_in_peak_velocity()
     const float step_dt = 0.02f;
     const uint32_t steps = compute_safe_lead_in_steps(q_start, q_target, step_dt, 0.8f, 50u);
     require(steps == 216u, "exact cosine lead-in frame count");
+    require(compute_safe_lead_in_steps(q_start, q_start, step_dt) == 0u,
+            "zero delta returns 0 steps without silent 50-step floor");
+    std::array<float, kNumJoints> q_small = q_start;
+    q_small[0] += 0.02f;
+    require(compute_safe_lead_in_steps(q_start, q_small, step_dt) == 2u,
+            "small delta honors exact computed steps < 50");
 
     std::array<float, kNumJoints> prev = q_start;
     float max_discrete_vel = 0.0f;

@@ -416,7 +416,7 @@ inline uint32_t compute_safe_lead_in_steps(
     const std::array<float, kNumJoints>& q_target_sdk,
     float step_dt,
     float max_vel_rad_s = kDefaultMaxLeadInVelRadS,
-    uint32_t min_steps = kMinLeadInSteps)
+    uint32_t min_steps = 0u)
 {
     if (!std::isfinite(step_dt) || step_dt <= 0.0f ||
         !std::isfinite(max_vel_rad_s) || max_vel_rad_s <= 0.0f ||

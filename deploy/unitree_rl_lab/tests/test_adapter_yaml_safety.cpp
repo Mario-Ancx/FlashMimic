@@ -611,6 +611,38 @@ void test_runtime_imu_flip_and_passive_fault_frames(const std::filesystem::path&
         assert_passive_frame("startup NaN joint pos writes Passive finite frame");
         st.exit();
     }
+
+    // Case 9: lead_in_duration_s == 0.0 and short 0.04 s (no silent 50-step / 1.0 s floor).
+    for (const char* lead_in_str : {"0.0", "0.04"}) {
+        set_fsm_config(
+            tmp, "FM_ShortLead", "b_rt_on", "clip.bin",
+            std::string("    lead_in_duration_s: ") + lead_in_str +
+                "\n    closed_loop_lead_in_s: 0.0\n    settle_duration_s: 0.0\n");
+        State_FlashMimic st(218, "FM_ShortLead");
+        st.lowcmd = &lowcmd_holder;
+        st.lowstate = &lowstate_holder;
+        reset_healthy();
+        const auto t0 = std::chrono::steady_clock::now();
+        st.enter();
+        for (size_t j = 0; j < flashmimic::kNumJoints; ++j) {
+            require(std::isfinite(lowcmd_holder.msg_.motor_cmd()[j].q_), "tick-0 target_q_sdk finite");
+        }
+        bool finished = false;
+        for (int wait_i = 0; wait_i < 60; ++wait_i) {
+            if (st.registered_checks.back().first()) {
+                finished = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - t0)
+                                    .count();
+        require(!st.registered_checks.front().first(), "short/zero lead-in triggers no fault");
+        require(finished, "short/zero lead-in clip finishes cleanly");
+        require(elapsed_ms < 600, "short/zero lead-in must not be silently padded to 50 steps (1.0 s)");
+        st.exit();
+    }
 }
 
 }  // namespace

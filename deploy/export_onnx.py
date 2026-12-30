@@ -47,6 +47,7 @@ from flashmimic_contract import (  # noqa: E402
     G1_HW_TORQUE_LIMIT_SDK,
     G1_HW_TORQUE_REVISION,
     JOINT_TO_POLICY_ARR,
+    POLICY_TO_JOINT_ARR,
     SLICE_JOINT_POS_NEWEST,
     SLICE_REFERENCE_JOINT_POS,
     SLICE_VFF_DQ_SCALED,
@@ -139,6 +140,52 @@ def _fold_post_norm_for_export(actor: nn.Module) -> tuple[nn.Module, bool]:
     return folded, True
 
 
+def _resolve_g1_actuator_contract(
+    run_doc: Mapping[str, Any],
+) -> tuple[str | None, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Resolve (actuator_profile, kp_sdk, kd_sdk, scale_sdk, scale_policy) from run config.
+
+    Preserves exact canonical G1 Model-12 defaults when neither ``actuator_profile``
+    nor explicit ``env.actions.joint_pos.scale`` is specified.
+    """
+    from flashmimic.config_schema import normalize_joint_pos_scale
+    from flashmimic.engine.hardware_dr import G1_HIP_PITCH_JOINTS, G1_HIP_PITCH_PROFILE_PARAMS
+
+    cfg = run_doc.get("config", run_doc)
+    jp_cfg = cfg.get("env", {}).get("actions", {}).get("joint_pos", {})
+    profile = jp_cfg.get("actuator_profile") if isinstance(jp_cfg, Mapping) else None
+
+    kp_sdk = SONIC_KP_SDK.copy()
+    kd_sdk = SONIC_KD_SDK.copy()
+    scale_sdk = SONIC_ACTION_SCALE_SDK.copy()
+
+    if profile is not None:
+        if profile not in G1_HIP_PITCH_PROFILE_PARAMS:
+            raise ValueError(f"Unsupported G1 actuator_profile for ONNX export: {profile!r}")
+        p_kp, p_kd, _p_eff, _p_arm, p_scale = G1_HIP_PITCH_PROFILE_PARAMS[profile]
+        for jname in G1_HIP_PITCH_JOINTS:
+            idx = SONIC_JOINT_ORDER.index(jname)
+            kp_sdk[idx] = np.float32(p_kp)
+            kd_sdk[idx] = np.float32(p_kd)
+            scale_sdk[idx] = np.float32(p_scale)
+
+    declared_scale = normalize_joint_pos_scale(cfg, "g1_29dof")
+    if declared_scale is not None:
+        if profile is not None:
+            _p_kp, _p_kd, _p_eff, _p_arm, p_scale = G1_HIP_PITCH_PROFILE_PARAMS[profile]
+            for jname in G1_HIP_PITCH_JOINTS:
+                idx = SONIC_JOINT_ORDER.index(jname)
+                if not math.isclose(float(declared_scale[idx]), float(p_scale), rel_tol=0.0, abs_tol=1e-4):
+                    raise ValueError(
+                        f"{profile} actuator_profile requires scale[{jname!r}]~={p_scale:.6f}, "
+                        f"got {float(declared_scale[idx]):.8g}"
+                    )
+        scale_sdk = np.asarray(declared_scale, dtype=np.float32)
+
+    scale_policy = scale_sdk[POLICY_TO_JOINT_ARR].copy()
+    return profile, kp_sdk, kd_sdk, scale_sdk, scale_policy
+
+
 class DeterministicPolicyWithDecoderExportModule(nn.Module):
     """Optional ONNX module embedding reference_residual + soft-knee + VFF + clip(±20) + SDK target."""
 
@@ -147,15 +194,18 @@ class DeterministicPolicyWithDecoderExportModule(nn.Module):
         actor: nn.Module,
         obs_norm: nn.Module,
         decoder_cfg: ActionDecoderConfig,
+        *,
+        action_scale_policy: np.ndarray | None = None,
     ) -> None:
         super().__init__()
         self.policy = DeterministicPolicyExportModule(actor, obs_norm)
         self.decoder_cfg = decoder_cfg
+        scale_pol = SONIC_ACTION_SCALE_POLICY if action_scale_policy is None else action_scale_policy
         self.register_buffer(
             "default_pol", torch.tensor(SONIC_DEFAULT_JOINT_POS_POLICY, dtype=torch.float32).unsqueeze(0)
         )
         self.register_buffer(
-            "scale_pol", torch.tensor(SONIC_ACTION_SCALE_POLICY, dtype=torch.float32).unsqueeze(0)
+            "scale_pol", torch.tensor(scale_pol, dtype=torch.float32).unsqueeze(0)
         )
         self.register_buffer(
             "joint_to_policy", torch.tensor(JOINT_TO_POLICY_ARR, dtype=torch.long)
@@ -209,7 +259,6 @@ def load_actor_and_config(
 ) -> tuple[nn.Module, nn.Module, dict[str, Any], dict[str, Any]]:
     """Load either a portable actor-pack OR a full FlashSAC learner checkpoint strictly."""
     from flashmimic.algorithms.checkpoint import load_actor_checkpoint
-    from flashmimic.config_schema import normalize_joint_pos_scale
     from flashmimic.robots import from_cfg
 
     restored = load_actor_checkpoint(
@@ -229,16 +278,7 @@ def load_actor_and_config(
         raise ValueError(
             "G1 ONNX export refuses non-canonical env.actions.joint_pos.actuator_names order"
         )
-    declared_scale = normalize_joint_pos_scale(restored.config, robot_spec.name)
-    if declared_scale is not None:
-        for jname, sc, canon in zip(
-            SONIC_JOINT_ORDER, declared_scale, SONIC_ACTION_SCALE_SDK, strict=True
-        ):
-            if not math.isclose(float(sc), float(canon), rel_tol=1e-4, abs_tol=1e-5):
-                raise ValueError(
-                    f"G1 ONNX export refuses mismatched env.actions.joint_pos.scale[{jname!r}]="
-                    f"{sc:.8g} != canonical G1 scale {float(canon):.8g}"
-                )
+    _resolve_g1_actuator_contract(restored.config)
     semantics = restored.metadata["actor_semantics"]
     if int(semantics["obs_dim"]) != ACTOR_OBS_DIM or int(semantics["action_dim"]) != SONIC_ACTION_DIM:
         raise ValueError(
@@ -405,20 +445,28 @@ def _build_deploy_yaml(
     sim_mode12_torque_profile: bool = False,
     enable_joint_limit_clamp: bool = False,
     enable_torque_guard: bool = False,
+    kp_sdk: np.ndarray | None = None,
+    kd_sdk: np.ndarray | None = None,
+    action_scale_sdk: np.ndarray | None = None,
+    action_scale_policy: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Build unitree_rl_lab-compatible deploy.yaml with canonical G1 actuator parameters."""
+    """Build unitree_rl_lab-compatible deploy.yaml with canonical or profile-resolved G1 actuator params."""
     env_cfg = run_doc["config"]["env"] if "config" in run_doc else run_doc["env"]
     step_dt = float(env_cfg.get("ctrl_dt", 0.02))
     sim_dt = float(env_cfg.get("sim_dt", 0.005))
     future_offsets = extract_future_frame_offsets(run_doc, fps=1.0 / step_dt)
+    eff_kp_sdk = SONIC_KP_SDK if kp_sdk is None else kp_sdk
+    eff_kd_sdk = SONIC_KD_SDK if kd_sdk is None else kd_sdk
+    eff_scale_sdk = SONIC_ACTION_SCALE_SDK if action_scale_sdk is None else action_scale_sdk
+    eff_scale_policy = SONIC_ACTION_SCALE_POLICY if action_scale_policy is None else action_scale_policy
 
     return {
         # Exact unitree_rl_lab deploy/robots/g1_29dof/config/policy/*/params/deploy.yaml top-level fields:
         "joint_ids_map": [int(i) for i in SONIC_JOINT_IDS_MAP],
         "step_dt": step_dt,
         # SDK order (0..28): matches unitree_rl_lab lowcmd->motor_cmd()[i].kp/kd
-        "stiffness": [round(float(x), 6) for x in SONIC_KP_SDK],
-        "damping": [round(float(x), 6) for x in SONIC_KD_SDK],
+        "stiffness": [round(float(x), 6) for x in eff_kp_sdk],
+        "damping": [round(float(x), 6) for x in eff_kd_sdk],
         # Policy order (BFS interleaved): matches unitree_rl_lab data.default_joint_pos
         "default_joint_pos": [round(float(x), 6) for x in SONIC_DEFAULT_JOINT_POS_POLICY],
         "commands": {},
@@ -426,7 +474,7 @@ def _build_deploy_yaml(
             "JointPositionAction": {
                 "clip": None,
                 "joint_names": [".*"],
-                "scale": [float(x) for x in SONIC_ACTION_SCALE_POLICY],
+                "scale": [float(x) for x in eff_scale_policy],
                 "offset": [round(float(x), 6) for x in SONIC_DEFAULT_JOINT_POS_POLICY],
                 "joint_ids": None,
             }
@@ -508,7 +556,7 @@ def _build_deploy_yaml(
             "sim_dt": sim_dt,
             "sim_substeps": int(round(step_dt / sim_dt)),
             "sonic_action_scale_by_joint": {
-                name: float(val) for name, val in zip(SONIC_JOINT_ORDER, SONIC_ACTION_SCALE_SDK, strict=True)
+                name: float(val) for name, val in zip(SONIC_JOINT_ORDER, eff_scale_sdk, strict=True)
             },
             "safety": {
                 "enable_joint_limit_clamp": bool(enable_joint_limit_clamp),
@@ -546,7 +594,13 @@ def _build_deploy_meta_yaml(
     gate1_decoder: Mapping[str, Any] | None,
     control_dt: float = 0.02,
     future_frame_offsets: list[int] | None = None,
+    kp_sdk: np.ndarray | None = None,
+    kd_sdk: np.ndarray | None = None,
+    action_scale_sdk: np.ndarray | None = None,
 ) -> dict[str, Any]:
+    eff_kp_sdk = SONIC_KP_SDK if kp_sdk is None else kp_sdk
+    eff_kd_sdk = SONIC_KD_SDK if kd_sdk is None else kd_sdk
+    eff_scale_sdk = SONIC_ACTION_SCALE_SDK if action_scale_sdk is None else action_scale_sdk
     offset = 0
     obs_slices = []
     for name, frame_dim, hist_len, total_dim in ACTOR_OBS_LAYOUT:
@@ -572,9 +626,9 @@ def _build_deploy_meta_yaml(
                 "policy_id": pol_id,
                 "name": name,
                 "default_pos_rad": float(SONIC_DEFAULT_JOINT_POS_SDK[sdk_id]),
-                "kp": float(SONIC_KP_SDK[sdk_id]),
-                "kd": float(SONIC_KD_SDK[sdk_id]),
-                "action_scale": float(SONIC_ACTION_SCALE_SDK[sdk_id]),
+                "kp": float(eff_kp_sdk[sdk_id]),
+                "kd": float(eff_kd_sdk[sdk_id]),
+                "action_scale": float(eff_scale_sdk[sdk_id]),
                 "torque_limit_sonic_model12_nm": float(SONIC_TORQUE_LIMIT_SDK[sdk_id]),
                 "torque_limit_g1_hw_nm": float(G1_HW_TORQUE_LIMIT_SDK[sdk_id]),
                 "joint_limit_rad": [
@@ -737,6 +791,9 @@ def main(argv: list[str] | None = None) -> int:
         ema_half_life=args.ema_half_life,
     )
     decoder_cfg = ActionDecoderConfig.from_run_config(run_doc)
+    actuator_profile, kp_sdk, kd_sdk, action_scale_sdk, action_scale_policy = (
+        _resolve_g1_actuator_contract(run_doc)
+    )
     env_cfg = run_doc["config"]["env"] if "config" in run_doc else run_doc["env"]
     control_dt = float(env_cfg.get("ctrl_dt", 0.02))
     future_frame_offsets = extract_future_frame_offsets(run_doc, fps=1.0 / control_dt)
@@ -806,9 +863,11 @@ def main(argv: list[str] | None = None) -> int:
     decoder_onnx_path: Path | None = None
     gate1_decoder: dict[str, Any] | None = None
     if not args.no_decoder_onnx:
-        decoder_module = DeterministicPolicyWithDecoderExportModule(actor, obs_norm, decoder_cfg).eval()
+        decoder_module = DeterministicPolicyWithDecoderExportModule(
+            actor, obs_norm, decoder_cfg, action_scale_policy=action_scale_policy
+        ).eval()
         decoder_export_module = DeterministicPolicyWithDecoderExportModule(
-            export_actor, obs_norm, decoder_cfg
+            export_actor, obs_norm, decoder_cfg, action_scale_policy=action_scale_policy
         ).eval()
         decoder_onnx_path = exported_dir / "policy_with_decoder.onnx"
         _export_onnx_static(
@@ -846,6 +905,10 @@ def main(argv: list[str] | None = None) -> int:
         sim_mode12_torque_profile=bool(args.sim_mode12_torque_profile),
         enable_joint_limit_clamp=bool(args.enable_joint_limit_clamp),
         enable_torque_guard=bool(args.enable_torque_guard),
+        kp_sdk=kp_sdk,
+        kd_sdk=kd_sdk,
+        action_scale_sdk=action_scale_sdk,
+        action_scale_policy=action_scale_policy,
     )
     deploy_yaml_path.write_text(
         yaml.safe_dump(deploy_doc, sort_keys=False, default_flow_style=None, width=120),
@@ -873,6 +936,9 @@ def main(argv: list[str] | None = None) -> int:
         gate1_decoder=gate1_decoder,
         control_dt=control_dt,
         future_frame_offsets=future_frame_offsets,
+        kp_sdk=kp_sdk,
+        kd_sdk=kd_sdk,
+        action_scale_sdk=action_scale_sdk,
     )
     deploy_meta_path.write_text(
         yaml.safe_dump(meta_doc, sort_keys=False, default_flow_style=None, width=120),
@@ -910,6 +976,7 @@ def main(argv: list[str] | None = None) -> int:
             "action_clip_value": decoder_cfg.action_clip_value,
             "enable_joint_limit_clamp": bool(args.enable_joint_limit_clamp),
             "enable_torque_guard": bool(args.enable_torque_guard),
+            "actuator_profile": actuator_profile,
             "hardware_torque_revision": (
                 "simulation_mode12" if (args.sim_mode12_torque_profile or args.hip_pitch_139nm) else G1_HW_TORQUE_REVISION
             ),

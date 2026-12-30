@@ -309,3 +309,103 @@ print("SIM2SIM_EDITABLE_OK")
 """
     proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False)
     assert proc.returncode == 0 and "SIM2SIM_EDITABLE_OK" in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_export_onnx_actuator_profile_and_custom_scale(tmp_path: Path) -> None:
+    """Exporter honors actuator_profile and explicit per-joint scale, keeping Model-12 defaults when absent."""
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+
+    import copy
+    import json
+    from flashmimic.engine.hardware_dr import (
+        G1_ACTUATOR_PROFILE_LOW_HIP_STIFFNESS,
+        G1_LOW_HIP_KD,
+        G1_LOW_HIP_KP,
+        G1_LOW_HIP_SCALE,
+    )
+
+    torch.manual_seed(23)
+    base_cfg = load_config("configs/g1_default.yaml")
+    base_cfg["algo"]["algo_params"]["actor_config"]["kwargs"].update(hidden_dim=64, num_blocks=1)
+    actor = build_resrms_actor(
+        obs_dim=G1.actor_dim, action_dim=G1.dof, device="cpu",
+        goal_dim=G1.goal_dim, hidden_dim=64, num_blocks=1,
+        hyperspherical_norm=True, exact_reflection_equivariance=True,
+    ).eval()
+
+    def _save_pack(path: Path, cfg: dict) -> None:
+        torch.save(
+            {
+                "schema": ACTOR_PACK_SCHEMA,
+                "actor": actor.state_dict(),
+                "obs_normalizer": {"_mean": torch.zeros(1, G1.actor_dim), "_std": torch.ones(1, G1.actor_dim), "count": torch.tensor(10)},
+                "actor_semantics": {
+                    "builder": "flashmimic.algorithms.actors:build_resrms_actor",
+                    "kwargs": {"goal_dim": G1.goal_dim, "hidden_dim": 64, "num_blocks": 1, "hyperspherical_norm": True, "exact_reflection_equivariance": True},
+                    "obs_dim": G1.actor_dim, "action_dim": G1.dof,
+                },
+                "portable_run_config": {"config": cfg},
+            },
+            path,
+        )
+
+    # 1. Named actuator_profile (g1_low_hip_stiffness) updates hip_pitch kp/kd/scale (with or without explicit scale).
+    low_cfg = copy.deepcopy(base_cfg)
+    jp_low = low_cfg.setdefault("env", {}).setdefault("actions", {}).setdefault("joint_pos", {})
+    jp_low["actuator_profile"] = G1_ACTUATOR_PROFILE_LOW_HIP_STIFFNESS
+    jp_low.pop("scale", None)
+    ckpt_low = tmp_path / "actor_low.pt"
+    _save_pack(ckpt_low, low_cfg)
+    out_low = tmp_path / "bundle_low"
+    assert cli_export.main(["--checkpoint", str(ckpt_low), "--output-dir", str(out_low), "--verify-samples", "4"]) == 0
+    doc_low = yaml.safe_load((out_low / "params/deploy.yaml").read_text(encoding="utf-8"))
+    meta_low = yaml.safe_load((out_low / "params/deploy_meta.yaml").read_text(encoding="utf-8"))
+    rep_low = json.loads((out_low / "export_report.json").read_text(encoding="utf-8"))
+    assert doc_low["stiffness"][0] == pytest.approx(G1_LOW_HIP_KP, abs=1e-5)
+    assert doc_low["stiffness"][6] == pytest.approx(G1_LOW_HIP_KP, abs=1e-5)
+    assert doc_low["damping"][0] == pytest.approx(G1_LOW_HIP_KD, abs=1e-5)
+    assert doc_low["damping"][6] == pytest.approx(G1_LOW_HIP_KD, abs=1e-5)
+    assert doc_low["flashmimic_decoder"]["sonic_action_scale_by_joint"]["left_hip_pitch_joint"] == pytest.approx(G1_LOW_HIP_SCALE, abs=1e-6)
+    assert doc_low["actions"]["JointPositionAction"]["scale"][0] == pytest.approx(G1_LOW_HIP_SCALE, abs=1e-6)
+    assert meta_low["joint_mapping_29dof"][0]["kp"] == pytest.approx(G1_LOW_HIP_KP, abs=1e-5)
+    assert rep_low["decoder_config"]["actuator_profile"] == G1_ACTUATOR_PROFILE_LOW_HIP_STIFFNESS
+    assert rep_low["gate1_decoder_random"]["gate1_random_pass"] is True
+
+    # 1b. Named actuator_profile with matching explicit hip_pitch scale also succeeds.
+    low_match_cfg = copy.deepcopy(base_cfg)
+    jp_low_match = low_match_cfg["env"]["actions"]["joint_pos"]
+    jp_low_match["actuator_profile"] = G1_ACTUATOR_PROFILE_LOW_HIP_STIFFNESS
+    jp_low_match["scale"]["left_hip_pitch_joint"] = G1_LOW_HIP_SCALE
+    jp_low_match["scale"]["right_hip_pitch_joint"] = G1_LOW_HIP_SCALE
+    ckpt_low_match = tmp_path / "actor_low_match.pt"
+    _save_pack(ckpt_low_match, low_match_cfg)
+    out_low_match = tmp_path / "bundle_low_match"
+    assert cli_export.main(["--checkpoint", str(ckpt_low_match), "--output-dir", str(out_low_match), "--verify-samples", "2"]) == 0
+    doc_low_match = yaml.safe_load((out_low_match / "params/deploy.yaml").read_text(encoding="utf-8"))
+    assert doc_low_match["stiffness"][0] == pytest.approx(G1_LOW_HIP_KP, abs=1e-5)
+    assert doc_low_match["actions"]["JointPositionAction"]["scale"][0] == pytest.approx(G1_LOW_HIP_SCALE, abs=1e-6)
+
+    # 2. Explicit per-joint scale without actuator_profile keeps Model-12 kp/kd defaults.
+    custom_cfg = copy.deepcopy(base_cfg)
+    custom_scale = {name: float(s) for name, s in zip(SONIC_JOINT_ORDER, SONIC_ACTION_SCALE_POLICY[JOINT_TO_POLICY_ARR], strict=True)}
+    custom_scale["left_knee_joint"] = 0.40
+    custom_cfg.setdefault("env", {}).setdefault("actions", {}).setdefault("joint_pos", {})["scale"] = custom_scale
+    ckpt_custom = tmp_path / "actor_custom.pt"
+    _save_pack(ckpt_custom, custom_cfg)
+    out_custom = tmp_path / "bundle_custom"
+    assert cli_export.main(["--checkpoint", str(ckpt_custom), "--output-dir", str(out_custom), "--verify-samples", "2"]) == 0
+    doc_custom = yaml.safe_load((out_custom / "params/deploy.yaml").read_text(encoding="utf-8"))
+    assert doc_custom["stiffness"][0] == pytest.approx(float(SONIC_KP_SDK[0]), abs=1e-5)
+    assert doc_custom["damping"][0] == pytest.approx(float(SONIC_KD_SDK[0]), abs=1e-5)
+    assert doc_custom["flashmimic_decoder"]["sonic_action_scale_by_joint"]["left_knee_joint"] == pytest.approx(0.40, abs=1e-6)
+
+    # 3. Conflicting explicit scale with actuator_profile fails clearly.
+    bad_cfg = copy.deepcopy(low_cfg)
+    bad_scale = dict(custom_scale)
+    bad_scale["left_hip_pitch_joint"] = 0.99
+    bad_cfg["env"]["actions"]["joint_pos"]["scale"] = bad_scale
+    ckpt_bad = tmp_path / "actor_bad.pt"
+    _save_pack(ckpt_bad, bad_cfg)
+    with pytest.raises(ValueError, match="requires scale"):
+        cli_export.main(["--checkpoint", str(ckpt_bad), "--output-dir", str(tmp_path / "bundle_bad"), "--verify-samples", "2"])
