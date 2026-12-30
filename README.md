@@ -1,6 +1,7 @@
 # FlashMimic: Fast and Precise General Humanoid Motion Tracking with Model-Free RL
 
 [![Project Page](https://img.shields.io/badge/Project_Page-flashmimic.github.io-0ea5e9.svg)](https://flashmimic.github.io)
+[![Hugging Face](https://img.shields.io/badge/Hugging_Face-G1_H200_1.5h_EMA-ffd21e.svg)](https://huggingface.co/caozx1110/FlashMimic)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%E2%80%933.13-green.svg)](pyproject.toml)
 [![UniLab](https://img.shields.io/badge/UniLab-1.7.0_TorchEnv_Direct-blueviolet.svg)](pyproject.toml)
@@ -40,7 +41,7 @@
 
 ## Benchmark Summary (Research `TrainingEngine` Reference)
 
-> **Scope & Zero-Weights Policy**: **Pretrained model checkpoints are not included in this initial release and will be published in a future release.** This repository provides the full **From Scratch (Zero-to-One)** pipeline — from upstream public datasets (BONES-SEED, LAFAN1, GRAIL) and bundled pure-ID blacklists/splits/EMR configs through 50 Hz motion-store preparation, deterministic 4,096-prototype `core_index.json` generation, training, evaluation, ONNX export, CPU MuJoCo Sim2Sim, interactive Viser playback, and C++17 G1 deployment. Paper metrics in Tables 1–3 were measured on the research training engine under the frozen evaluation protocol; see [`docs/DATA_PREPARATION.md`](docs/DATA_PREPARATION.md) for canonical corpus hashes and provenance details.
+> **Pretrained Checkpoints**: A verified **Unitree G1 H200 `1.50 h` EMA Simulation / Sim2Sim checkpoint** (`configs/g1_default.yaml`, `seed=42`, containing `actor_ema.pt`, exported static `policy.onnx`, and `params/deploy.yaml`) is now available on Hugging Face at [`caozx1110/FlashMimic`](https://huggingface.co/caozx1110/FlashMimic), ready for `flashmimic-sim2sim` and the interactive Viser viewer (`deploy/sim2sim_viser.py`). *(Safety note: this is a simulation checkpoint only — for physical Unitree G1 deployment, train with [`configs/g1_real.yaml`](configs/g1_real.yaml) and follow [`docs/DEPLOYMENT_G1.md`](docs/DEPLOYMENT_G1.md) with an overhead safety hoist.)* No weights are committed inside this git repository; see [`docs/DATA_PREPARATION.md`](docs/DATA_PREPARATION.md) for the complete from-scratch pipeline and corpus provenance details.
 
 ### 1. Unitree G1 29-DoF Main Comparison (`129,430` Clips & `LAFAN1-862`, Deterministic)
 
@@ -217,6 +218,7 @@ FlashMimic/
 ## Documentation
 
 - [Project Page](https://flashmimic.github.io)
+- [Pretrained Checkpoint (Hugging Face — G1 H200 1.5h EMA Sim2Sim)](https://huggingface.co/caozx1110/FlashMimic)
 - [Installation Guide](docs/INSTALLATION.md)
 - [Data Preparation Guide](docs/DATA_PREPARATION.md)
 - [Training & Evaluation Guide](docs/TRAINING_AND_EVAL.md)
