@@ -15,12 +15,17 @@
 **FlashMimic** is a single-GPU, off-policy model-free reinforcement learning (MFRL) framework for whole-body humanoid motion tracking, packaged as a unified single-package release for **UniLab `TorchEnv` (Direct mode)** (`unilab==1.7.0`, `unisim-core==2.11.1`, `mujoco>=4.1.0,<4.3`, `mujoco-warp>=4.1.0,<4.3`). Trained directly inside rigid-body physics for **1.50 hours on a single H200 GPU**, **FlashMimic (EMA, 3-seed mean)** tracks **129,430** whole-body clips at **99.97% fall-free survival**, **95.12% strict completion**, **8.34 mm local error**, and **56.0 mm global root drift** (**&minus;58.9%** lower root drift than equal-budget **PartyMimic** at `136.3 mm`). The same framework scales unsharded to consumer GPUs (`RTX 5090`, `RTX 4090 24 GB`), extends to elevation-aware terrain (`FlashMimic-Terrain`) and a second humanoid morphology (`EngineAI T800`), and deploys onto a physical Unitree G1 (`FlashMimic-Real`) without real-world fine-tuning.
 
 > [!TIP]
-> **Using an AI coding agent (Claude Code, Codex, Antigravity, etc.)?** Start with the bundled **FlashMimic Agent Skill** — [`.agents/skills/flashmimic/SKILL.md`](.agents/skills/flashmimic/SKILL.md) (plus `references/` and 0-GPU `scripts/`). It guides agents end-to-end through environment setup, data preparation, single-GPU 10-min / 1.5 h training, new-robot / terrain porting, evaluation audits, ONNX export, CPU MuJoCo / Viser Sim2Sim, and Unitree G1 preflight checks.
+> **Using an AI coding agent (Claude Code, Codex, Antigravity, etc.)? Start with the bundled Agent Skill** — [`.agents/skills/flashmimic/SKILL.md`](.agents/skills/flashmimic/SKILL.md). Beyond CLI automation, it distills our battle-tested empirical know-how so agents avoid wasting GPU hours:
 >
-> **Copy-paste prompt:** *"Read `.agents/skills/flashmimic/SKILL.md` and walk me through setting up FlashMimic, running the 0-GPU contract check, preparing data, training on my GPU, and verifying ONNX + CPU MuJoCo Sim2Sim."*
+> - **Empirical Off-Policy RL & Throughput Tuning** ([`tuning.md`](.agents/skills/flashmimic/references/tuning.md)): FlashSAC / Vector-C51 / PER stability, four-clock accounting, `γ` horizon & root-drift diagnosis, and single-GPU 24–48 GB VRAM/throughput tradeoffs.
+> - **Negative-Results & Dead-End Registry** ([`negative-results.md`](.agents/skills/flashmimic/references/negative-results.md)): Controlled stopped/negative findings across architecture, algorithms, rewards/curricula, and systems so you do not repeat known dead ends.
+> - **Symptom-Driven Debugging Decision Tree** ([`SKILL.md`](.agents/skills/flashmimic/SKILL.md)): Fast diagnosis for silent baseline lag, entropy/value blowups (`±π` wraparound, velocity spikes, reward-normalizer blowup), friction/delay fragility, and ONNX / Sim2Sim parity mismatches.
+> - **Porting & Anti-Goodhart Verification** ([`new-robot.md`](.agents/skills/flashmimic/references/new-robot.md), [`new-task.md`](.agents/skills/flashmimic/references/new-task.md), [`preflight.md`](.agents/skills/flashmimic/references/preflight.md), [`evaluation.md`](.agents/skills/flashmimic/references/evaluation.md)): Morphology/terrain porting rules (mirror equivariance, MJCF sole collision bitmasks, actuator PD alignment, `mode 5` hardware vs `mode 12` sim semantics) plus 0-GPU `check_contract.py` & `check_eval.py`.
+>
+> **Copy-paste prompt:** *"Read `.agents/skills/flashmimic/SKILL.md` first, run the 0-GPU contract check on my target config/MJCF, check `negative-results.md` before proposing any change, and guide me through setup, data prep, training, and Sim2Sim verification."*
 >
 > ```bash
-> # Quick 0-GPU contract & MJCF audit shipped with the skill
+> # 0-GPU preflight & evaluation sanity scripts shipped with the skill
 > python3 .agents/skills/flashmimic/scripts/check_contract.py config configs/g1_default.yaml --require-runnable
 > python3 .agents/skills/flashmimic/scripts/check_contract.py mjcf src/flashmimic/assets/g1/scene_flashmimic.xml \
 >   --foot-bodies left_ankle_roll_link,right_ankle_roll_link \

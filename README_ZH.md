@@ -15,9 +15,14 @@
 **FlashMimic** 是一个面向人形机器人全身动作跟踪的单卡离策略无模型强化学习（MFRL）框架，基于官方 PyPI **UniLab `TorchEnv`（Direct 模式）**（`unilab==1.7.0`、`unisim-core==2.11.1`、`mujoco>=4.1.0,<4.3`、`mujoco-warp>=4.1.0,<4.3`）以统一单包形式发布。在刚体物理引擎中直接训练 **1.50 小时（单张 H200）** 后，**FlashMimic（EMA，3 种子均值）** 在 **129,430** 条全身动作上取得 **99.97% 无摔倒存活率**、**95.12% 严格完成率**、**8.34 mm 局部误差** 和 **56.0 mm 全局根部漂移**（较等预算 **PartyMimic** 的 `136.3 mm` 降低 **58.9%**）。同一套框架可不分片扩展至消费级单卡（`RTX 5090`、`RTX 4090 24 GB`），支持高程感知地形（`FlashMimic-Terrain`）与第二款人形本体（`EngineAI T800`），并可在无需真机微调的情况下部署到 **Unitree G1** 实体机器人（`FlashMimic-Real`）。
 
 > [!TIP]
-> **正在使用 AI 编程助手（Claude Code、Codex、Antigravity 等）？** 请直接加载仓库内置的 **FlashMimic Agent Skill** —— [`.agents/skills/flashmimic/SKILL.md`](.agents/skills/flashmimic/SKILL.md)（含 `references/` 与 0-GPU `scripts/`）。它提供一站式引导：环境配置、数据准备、单卡 10 分钟 / 1.5 小时训练、新本体 / 地形适配、评测核验、ONNX 导出、CPU MuJoCo / Viser Sim2Sim 以及 Unitree G1 上机预检。
+> **正在使用 AI 编程助手（Claude Code、Codex、Antigravity 等）？请优先加载内置 Agent Skill** —— [`.agents/skills/flashmimic/SKILL.md`](.agents/skills/flashmimic/SKILL.md)。除了命令行引导外，它还沉淀了经过实证检验的一手研究经验，帮助您与助手少走弯路、节省算力：
 >
-> **可直接复制的提示词：** *“请阅读 `.agents/skills/flashmimic/SKILL.md`，带我完成 FlashMimic 环境安装、0-GPU 契约校验、数据准备、单卡训练以及 ONNX + CPU MuJoCo Sim2Sim 验证。”*
+> - **离策略 RL 调参和吞吐经验**（[`tuning.md`](.agents/skills/flashmimic/references/tuning.md)）：FlashSAC / Vector-C51 / PER 稳定性、四时钟对齐、`γ` 视野与根漂移诊断，以及单卡 24–48 GB 显存与吞吐权衡。
+> - **负结果与死胡同档案**（[`negative-results.md`](.agents/skills/flashmimic/references/negative-results.md)）：记录架构、算法、奖励/课程与系统层的受控负结果与止损项，避免重复试错浪费 GPU 时长。
+> - **按症状定位的排障决策树**（[`SKILL.md`](.agents/skills/flashmimic/SKILL.md)）：针对静默掉点、熵/值函数爆炸（`±π` 跳变、速度尖峰、奖励归一化爆炸）、低摩擦/延迟脆弱以及 ONNX / Sim2Sim 不一致的直达排查路径。
+> - **新本体 / 新任务迁移与防 Goodhart 校验**（[`new-robot.md`](.agents/skills/flashmimic/references/new-robot.md)、[`new-task.md`](.agents/skills/flashmimic/references/new-task.md)、[`preflight.md`](.agents/skills/flashmimic/references/preflight.md)、[`evaluation.md`](.agents/skills/flashmimic/references/evaluation.md)）：涵盖镜像等变、MJCF 足底碰撞位掩码、PD 参数对齐、`mode 5` 真机 vs `mode 12` 仿真力矩语义，并附带 0-GPU `check_contract.py` 与 `check_eval.py`。
+>
+> **可直接复制的提示词：** *“请先阅读 `.agents/skills/flashmimic/SKILL.md`，用 0-GPU 脚本检查我的配置和 MJCF，提出任何改动前先核对 `negative-results.md`，再带我完成安装、数据准备、训练与 Sim2Sim 验证。”*
 >
 > ```bash
 > # 运行 Skill 自带的 0-GPU 契约、MJCF 与评测审计脚本
