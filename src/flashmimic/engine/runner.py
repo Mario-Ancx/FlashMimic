@@ -48,6 +48,7 @@ from flashmimic.config_schema import (
     VALID_TRITON_N_STEPS,
     check_explicit_motion_param_conflicts,
     validate_dotted_targets,
+    validate_gpu_ref_cache_frames,
 )
 from flashmimic.robots import RobotSpec, from_cfg
 
@@ -593,6 +594,7 @@ class ResolvedConfig:
     fast_pipeline: bool
     overlap: bool
     motion_table_storage: Literal["cuda", "cpu_pinned"]
+    gpu_ref_cache_frames: int
     terrain_enabled: bool
     terrain_box_slots: int
     actor_blind_terrain: bool
@@ -659,6 +661,7 @@ class ResolvedConfig:
             "fast_pipeline": self.fast_pipeline,
             "overlap": self.overlap,
             "motion_table_storage": self.motion_table_storage,
+            "gpu_ref_cache_frames": self.gpu_ref_cache_frames,
             "terrain_enabled": self.terrain_enabled,
             "terrain_box_slots": self.terrain_box_slots,
             "requested_sampler": self.requested_sampler,
@@ -1027,6 +1030,11 @@ def validate_training_config(
 
     # Two-way sampler, motion_table_storage, and core-index validation
     motion_params = env_cfg.setdefault("commands", {}).setdefault("motion", {}).setdefault("params", {})
+    effective_offsets = offsets or motion_params.get("future_frame_offsets")
+    gpu_ref_cache_frames = validate_gpu_ref_cache_frames(
+        fm.get("gpu_ref_cache_frames", 0), max(effective_offsets) if effective_offsets else 10
+    )
+    fm["gpu_ref_cache_frames"] = gpu_ref_cache_frames
     fm_storage = fm.get("motion_table_storage")
     mp_storage = motion_params.get("motion_table_storage")
     if fm_storage is not None and mp_storage is not None and str(fm_storage).strip().lower() != str(mp_storage).strip().lower():
@@ -1259,6 +1267,11 @@ def validate_training_config(
                 f"flashmimic.expected_active_clips ({exp_active_cfg})."
             )
 
+    if fm.get("crit_rewind_range") is not None:
+        from .motion import critical_rewind_range
+
+        critical_rewind_range(fm["crit_rewind_range"])
+
     # Explicitly freeze unified default source_schedule_mode="standard" whenever prototype sampling is active.
     mode_candidates = {
         str(m)
@@ -1354,6 +1367,7 @@ def validate_training_config(
         fast_pipeline=fast_pipeline,
         overlap=overlap,
         motion_table_storage=motion_table_storage,
+        gpu_ref_cache_frames=gpu_ref_cache_frames,
         terrain_enabled=terrain_enabled,
         terrain_box_slots=terrain_slots,
         actor_blind_terrain=actor_blind_terrain,
@@ -2014,6 +2028,7 @@ def _build_verified_sampler(
     if expected_active is not None and (isinstance(expected_active, bool) or not isinstance(expected_active, int) or expected_active <= 0):
         raise ValueError(f"flashmimic.expected_active_clips must be positive int, got {expected_active!r}")
     frozen_mode = resolved.schedule_config.sampler_schedule_mode or "standard"
+    rewind = (resolved.raw_config.get("flashmimic") or {}).get("crit_rewind_range")
     # Use the exact same manifest+eligible projection helper as validate_training_config so preflight & launch never diverge.
     manifest_names, _, eligible_subset = _resolve_manifest_blacklist_context(
         assets.motion_manifest_path,
@@ -2044,6 +2059,17 @@ def _build_verified_sampler(
                 stacklevel=2,
             )
 
+    fm_meta = resolved.raw_config.get("flashmimic") or {}
+    sampler_kw: dict[str, Any] = {}
+    for fm_k, kw_k in (
+        ("sampler_fail_prior", "fail_prior"),
+        ("sampler_visit_prior", "visit_prior"),
+        ("sampler_fail_mix", "fail_mix"),
+        ("sampler_base_rewind", "base_rewind"),
+        ("sampler_fail_decay", "fail_decay"),
+    ):
+        if fm_meta.get(fm_k) is not None:
+            sampler_kw[kw_k] = fm_meta[fm_k]
     if resolved.effective_sampler == "FlatTerrainMixedSampling":
         assert assets.flat_clip_count is not None and assets.flat_total_frames is not None
         flat_ends, flat_ref = ends[: assets.flat_clip_count], ref[: assets.flat_total_frames]
@@ -2078,11 +2104,11 @@ def _build_verified_sampler(
             _warn_core_blacklist_mismatch(meta, bl_sha)
             flat_sampler = PrototypeCriticalSampling(
                 flat_ref, flat_ends, resolved.source_core_index, resolved.num_envs,
-                core_sha256=resolved.source_core_sha256, schedule_mode=frozen_mode, excluded_clips=excl_arg,
-                device=device,
+                core_sha256=resolved.source_core_sha256, schedule_mode=frozen_mode, rewind=rewind, excluded_clips=excl_arg,
+                device=device, **sampler_kw,
             )
         else:
-            flat_sampler = Sampling(flat_ref, flat_ends, excluded_clips=excl_arg, device=device)
+            flat_sampler = Sampling(flat_ref, flat_ends, excluded_clips=excl_arg, device=device, **sampler_kw)
         if expected_active is not None and flat_sampler.num_active_clips != expected_active:
             raise ValueError(
                 f"Active flat clip count {flat_sampler.num_active_clips} != expected_active_clips={expected_active}"
@@ -2119,8 +2145,8 @@ def _build_verified_sampler(
         _warn_core_blacklist_mismatch(meta, bl_sha)
         built = PrototypeCriticalSampling(
             ref, ends, resolved.source_core_index, resolved.num_envs,
-            core_sha256=resolved.source_core_sha256, schedule_mode=frozen_mode, excluded_clips=excl_arg,
-            device=device,
+            core_sha256=resolved.source_core_sha256, schedule_mode=frozen_mode, rewind=rewind, excluded_clips=excl_arg,
+            device=device, **sampler_kw,
         )
         if expected_active is not None and built.num_active_clips != expected_active:
             raise ValueError(f"Active clip count {built.num_active_clips} != expected_active_clips={expected_active}")
@@ -2131,7 +2157,7 @@ def _build_verified_sampler(
         return built, meta
     if resolved.effective_sampler != "Sampling":
         raise ValueError(f"Unsupported effective_sampler for world construction: {resolved.effective_sampler!r}")
-    built_s = Sampling(ref, ends, excluded_clips=excl_arg, device=device)
+    built_s = Sampling(ref, ends, excluded_clips=excl_arg, device=device, **sampler_kw)
     if expected_active is not None and built_s.num_active_clips != expected_active:
         raise ValueError(f"Active clip count {built_s.num_active_clips} != expected_active_clips={expected_active}")
     return built_s, None
@@ -2564,6 +2590,12 @@ class TrainingRunner:
         output_dir: Path | str | None,
     ) -> RunResult:
         cur_state = self.scheduler.apply(0.0, world=world)
+        use_wc_sched = bool(self.resolved.schedule_config.wall_clock_schedules) and hasattr(
+            agent, "set_wall_clock_progress"
+        )
+        wc_total_u = self.resolved.schedule_config.total_updates
+        if use_wc_sched:
+            agent.set_wall_clock_progress(0.0, total_updates=wc_total_u, refresh_tensors=True)
         total_calls = 0
 
         sampler_obj = getattr(world, "sampler", None)
@@ -2588,6 +2620,7 @@ class TrainingRunner:
                     "progress_clock": self.resolved.schedule_config.progress_clock,
                     "horizon_seconds": self.resolved.schedule_config.horizon_seconds,
                     "motion_table_storage": self.resolved.motion_table_storage,
+                    "gpu_ref_cache_frames": self.resolved.gpu_ref_cache_frames,
                     "motion_load_s": getattr(world, "_flashmimic_motion_load_s", None),
                     "integrity_mode": getattr(world, "_flashmimic_integrity_mode", "header_only"),
                 }
@@ -2697,6 +2730,8 @@ class TrainingRunner:
                 break
 
             cur_state = self.scheduler.apply(progress, world=world)
+            if use_wc_sched:
+                agent.set_wall_clock_progress(progress, total_updates=wc_total_u)
             # Clamp final step updates_per_env_step and env_steps_per_update on odd budgets.
             orig_upes = getattr(agent, "updates_per_env_step", None)
             orig_k = getattr(agent, "env_steps_per_update", None)
@@ -2842,6 +2877,10 @@ class TrainingRunner:
             pure_train_elapsed_s=final_elapsed,
         )
         final_state = self.scheduler.apply(final_snap.progress, world=world)
+        if use_wc_sched:
+            agent.set_wall_clock_progress(
+                final_state.progress, total_updates=wc_total_u, refresh_tensors=True
+            )
         curriculum_history.append(final_state.to_dict())
 
         # Final end-of-run live device readback (catches NaN/drift even on short runs < log_interval).

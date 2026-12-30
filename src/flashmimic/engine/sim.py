@@ -13,6 +13,7 @@ import numpy as np
 import torch
 import warp as wp
 
+from flashmimic.config_schema import validate_gpu_ref_cache_frames
 from flashmimic.robots import G1, REGISTERED_ROBOT_SPECS, T800, from_cfg
 
 from . import mdp
@@ -315,7 +316,7 @@ class Engine:
         nconmax=64, terrain_pack=None, height_noise_max=0.0, blind_mode="none",
         actor_blind_terrain=False, spec=None, vff=None,
         device_model=None, device_data=None, device=None,
-        hardware_dr=None, action_gain_max=4.5, action_gain_g0=2.25,
+        hardware_dr=None, action_gain_max=4.5, action_gain_g0=2.25, gpu_ref_cache_frames: int = 0,
     ):
         self._lifecycle_lock = threading.RLock()
         self._ref_uva_handle = None
@@ -362,6 +363,9 @@ class Engine:
             if hdr_cfg is not None and not train:
                 raise ValueError("hardware_dr requires train=True")
         offsets = resolve_future_offsets(future_offsets)
+        self._max_future = max(offsets)
+        validate_gpu_ref_cache_frames(gpu_ref_cache_frames, self._max_future)
+        self.gpu_ref_cache_frames = gpu_ref_cache_frames if use_uva else 0
         if offsets[0] != 1:
             raise ValueError("first future offset must be 1 for t+1 goal/VFF")
         if ref.shape != (int(ends[-1]), self.spec.ref_width) or not ref.is_contiguous():
@@ -418,6 +422,17 @@ class Engine:
             else:
                 self._wp_ref = wp.from_torch(ref)
             fields = list(("body_mass", "body_inertia", "body_ipos", "geom_friction") if train else ())
+            if (
+                train
+                and wrist_load_dr is not None
+                and float(wrist_load_dr[0]) > 0.0
+                and float(wrist_load_dr[1]) > 0.0
+            ):
+                for k in ("body_subtreemass", "body_invweight0", "dof_invweight0", "actuator_acc0"):
+                    if k not in fields:
+                        fields.append(k)
+                if int(m.ntendon) > 0 and "tendon_invweight0" not in fields:
+                    fields.append("tendon_invweight0")
             if hdr_cfg is not None:
                 from .hardware_dr import extra_model_batch_fields
 
@@ -584,6 +599,9 @@ class Engine:
                 self._fe_gated_rew_args = None
             if hasattr(self, "_fe_dynamic_rew_args"):
                 self._fe_dynamic_rew_args = None
+            if getattr(self, "_ref_refresh_args", None) is not None:
+                self._ref_refresh_args = None
+                self.ref_win = self.ref_win_base = self.ref_win_clip = self.clip_starts = None
             handle = getattr(self, "_ref_uva_handle", None)
             if handle is not None:
                 if (
@@ -873,6 +891,7 @@ class TrainingEngine(Engine):
         super().__init__(
             m, drive, ref, ends, n, True, cfg["algo"]["seed"], env_cfg["mjwarp_njmax"],
             future_offsets=motion_params.get("future_frame_offsets"),
+            gpu_ref_cache_frames=(cfg.get("flashmimic") or {}).get("gpu_ref_cache_frames", 0),
             friction_stratified=env_cfg.get("friction_stratified"),
             delay_prob=float(env_cfg.get("control_delay_prob", 0.0)),
             delay_prob_start=env_cfg.get("control_delay_prob_start"),
@@ -936,6 +955,16 @@ class TrainingEngine(Engine):
                         expected_sha256=motion_params.get("clip_blacklist_sha256") or fm_meta.get("clip_blacklist_sha256"),
                     )
                 excl_arg = excl if excl else None
+                sampler_kw = {}
+                for fm_k, kw_k in (
+                    ("sampler_fail_prior", "fail_prior"),
+                    ("sampler_visit_prior", "visit_prior"),
+                    ("sampler_fail_mix", "fail_mix"),
+                    ("sampler_base_rewind", "base_rewind"),
+                    ("sampler_fail_decay", "fail_decay"),
+                ):
+                    if fm_meta.get(fm_k) is not None:
+                        sampler_kw[kw_k] = fm_meta[fm_k]
                 curriculum_args = _resolve_curriculum_sampler_args(motion_params, fm_meta)
                 if curriculum_args is not None:
                     core_index, core_sha256, schedule_mode = curriculum_args
@@ -944,11 +973,15 @@ class TrainingEngine(Engine):
                         n,
                         core_sha256=core_sha256,
                         schedule_mode=schedule_mode,
+                        rewind=fm_meta.get("crit_rewind_range"),
                         excluded_clips=excl_arg,
                         device=self.device,
+                        **sampler_kw,
                     )
                 else:
-                    self.sampler = Sampling(ref, ends, excluded_clips=excl_arg, device=self.device)
+                    self.sampler = Sampling(
+                        ref, ends, excluded_clips=excl_arg, device=self.device, **sampler_kw
+                    )
             init_engine_dynamic_physics(self, env_cfg, m)
             sup_names = env_cfg["observations"]["critic"]["terms"]["body_support"]["params"]["body_names"]
             terr_range = (self.terrain.geom_start, self.terrain.geom_end) if self.terrain is not None else (-1, -1)
@@ -1005,13 +1038,61 @@ class TrainingEngine(Engine):
             self.close()
             raise
 
+    def _init_ref_window(self):
+        from . import fast_env
+
+        width = self.gpu_ref_cache_frames
+        self.ref_win = self.q.new_empty((self.n, width, self.ref.shape[1]), dtype=torch.float32)
+        self.ref_win_base = self.frame.new_full((self.n,), -1)
+        self.ref_win_clip = self.clip.new_full((self.n,), -1)
+        self.clip_starts = torch.cat((self.ends.new_zeros(1), self.ends[:-1]))
+        window = fast_env.RefWindow()
+        window.frames = wp.from_torch(self.ref_win)
+        window.base = wp.from_torch(self.ref_win_base)
+
+        # The inline gate evaluates differences (k, k+1) over a configurable
+        # interval. A precomputed extended gate only indexes its GPU vector.
+        history, future = 2, self._max_future
+        gate = self.acc_gate_cfg
+        if gate is not None and self._precomputed_w_gate is None:
+            history = max(history, gate.window_back)
+            future = max(future, gate.window_fwd + 1)
+        # A custom gate can exceed a legal small observation window. Keep
+        # rewards on the original table in that case, without truncating it.
+        self._cache_rewards = history + future + 2 <= width
+        if not self._cache_rewards:
+            history, future = 2, self._max_future
+
+        # transition(0) advances frame by at most one before building obs.
+        # Cover old_frame for rewards AND the advanced frame for obs/critic.
+        # Both reset modes instead use the newly sampled frame for both ends.
+        self._ref_refresh_args = [
+            [self._wp_ref, wp.from_torch(self.ends), wp.from_torch(self.clip_starts),
+             wp.from_torch(self.clip), wp.from_torch(start), wp.from_torch(self.frame),
+             history, future, window, wp.from_torch(self.ref_win_clip)]
+            for start in (self.old_frame, self.frame)
+        ]
+        return window
+
     def _init_fast_args(self):
+        from . import fast_env
+
+        self._cache_rewards = False
+        self._ref_refresh_args = None
+        table = self._wp_ref
+        if self.gpu_ref_cache_frames:
+            table = self._init_ref_window()
+            self._fe_obs_kernel = fast_env.build_obs_2d_cached
+            self._fe_critic_kernel = fast_env.fused_critic_2d_cached
+        else:
+            self._fe_obs_kernel = fast_env.build_obs_2d
+            self._fe_critic_kernel = fast_env.fused_critic_2d
         order = self.control[5]
-        self._fe_obs_args = [self._wp_ref, *map(wp.from_torch, [
+        self._fe_obs_args = [table, *map(wp.from_torch, [
             self.ends, self.clip, self.frame, order, self.q, self.v,
             self.default, self.act, self.obs, self.flags, self.future_offsets, self.obs_rng,
         ])]
-        self._fe_rew_args = [self._wp_ref, *map(wp.from_torch, [
+        self._fe_rew_args = [table if self._cache_rewards else self._wp_ref, *map(wp.from_torch, [
             self.old_frame, self.ids, self.pos, self.rot, self.cv, self.com,
             self.q, self.v, self.ankle_before, self.contacts.peak, self.stats,
             self.score, self.limits, self.delta, self.error, self.acc_weight, self.channels,
@@ -1024,7 +1105,7 @@ class TrainingEngine(Engine):
             self._fe_rew_args, self, self.acc_gate_cfg, self._acc_gate_layout
         )
         self._fe_dynamic_rew_args = build_dynamic_reward_args(self)
-        self._fe_critic_args = [self._wp_ref, *map(wp.from_torch, [
+        self._fe_critic_args = [table, *map(wp.from_torch, [
             self.frame, self.ids, self.contacts.ids_i32, order,
             self.q, self.v, self.pos, self.rot, self.default, self.act, self.contacts.peak,
             self.error, self.obs, self.critic, self.terminal_obs, self.terminal_critic,
@@ -1035,9 +1116,46 @@ class TrainingEngine(Engine):
         from . import fast_env
 
         self.transition(initial, skip_obs=1)
-        wp.launch(fast_env.build_obs_2d, (self.n, 32), inputs=self._fe_obs_args + [self.spec.dof, int(self.train), initial, self.seed])
+        if self._ref_refresh_args is not None:
+            wp.launch(
+                fast_env.refresh_gpu_ref_window, (self.n, 32),
+                inputs=self._ref_refresh_args[initial != 0],
+            )
+        wp.launch(
+            self._fe_obs_kernel, (self.n, 32),
+            inputs=self._fe_obs_args + [self.spec.dof, int(self.train), initial, self.seed],
+        )
         if self.hardware_dr is not None:
             self.hardware_dr.on_after_obs(initial, self.done if initial == 2 else None)
+
+    def _fast_rewards(self):
+        from . import fast_env
+
+        if self._fe_dynamic_rew_args is not None:
+            from .dynamic_physics import launch_dynamic_rewards
+
+            launch_dynamic_rewards(self)
+        elif self._fe_gated_rew_args is not None:
+            kernel = (
+                fast_env.fused_rewards_gated_cached if self._cache_rewards
+                else fast_env.fused_rewards_gated_kernel
+            )
+            wp.launch(kernel, self.n, inputs=self._fe_gated_rew_args)
+        else:
+            kernel = fast_env.fused_rewards_cached if self._cache_rewards else fast_env.fused_rewards_kernel
+            wp.launch(
+                kernel, self.n,
+                inputs=self._fe_rew_args + [
+                    self.spec.dof, self.contacts.num_support, self.upright_anchor_z,
+                    self._head_off_vec, self.fine_mode_id, self.reg_scale, int(self.use_terrain_ground_z),
+                ],
+            )
+
+    def _fast_critic(self, mode):
+        wp.launch(
+            self._fe_critic_kernel, (self.n, 32),
+            inputs=self._fe_critic_args + [self.spec.dof, self.contacts.num_support, mode],
+        )
 
     def reset(self):
         with self._lock():
@@ -1064,8 +1182,6 @@ class TrainingEngine(Engine):
                 self.terrain.reset_slip_streak(None)
                 self.terrain.apply_for_clips(self.clip, None)
             if self.fast_env:
-                from . import fast_env
-
                 self._fast_transition(1)
                 self.ctrl.copy_(self.q[:, 7:])
                 self._reset_delay(None)
@@ -1075,7 +1191,7 @@ class TrainingEngine(Engine):
                         self.q, self.obs, self.obs_rng, seed=self.seed, training=int(self.train), initial=1,
                         write_to_actor_obs=not self.actor_blind_terrain,
                     )
-                wp.launch(fast_env.fused_critic_2d, (self.n, 32), inputs=self._fe_critic_args + [self.spec.dof, self.contacts.num_support, 0])
+                self._fast_critic(0)
                 if self.terrain is not None:
                     self.terrain.write_critic_terrain(
                         self.q, self.obs, self.critic, self.terminal_obs, self.terminal_critic, self.done, 0,
@@ -1398,20 +1514,7 @@ class TrainingEngine(Engine):
                 mw.com_vel(self.m, self.d)
             if self.use_terrain_ground_z and self.terrain is not None:
                 self.terrain.update_ground_z_5pt(self._wp_ref, self.old_frame, self.ids, self.pos)
-            if self._fe_dynamic_rew_args is not None:
-                from .dynamic_physics import launch_dynamic_rewards
-
-                launch_dynamic_rewards(self)
-            elif self._fe_gated_rew_args is not None:
-                wp.launch(fast_env.fused_rewards_gated_kernel, self.n, inputs=self._fe_gated_rew_args)
-            else:
-                wp.launch(
-                    fast_env.fused_rewards_kernel, self.n,
-                    inputs=self._fe_rew_args + [
-                        self.spec.dof, self.contacts.num_support, self.upright_anchor_z,
-                        self._head_off_vec, self.fine_mode_id, self.reg_scale, int(self.use_terrain_ground_z),
-                    ],
-                )
+            self._fast_rewards()
             if self.hardware_dr is not None:
                 self.hardware_dr.apply_post_reward(self.old_frame)
             failed = self.flags[:, 0].bool()
@@ -1420,7 +1523,7 @@ class TrainingEngine(Engine):
             self.sampler.observe(self.old_frame, failed)
             if refresh:
                 self.sampler.refresh()
-            wp.launch(fast_env.fused_critic_2d, (self.n, 32), inputs=self._fe_critic_args + [self.spec.dof, self.contacts.num_support, 1])
+            self._fast_critic(1)
             if self.terrain is not None:
                 self.terrain.write_critic_terrain(
                     self.q, self.obs, self.critic, self.terminal_obs, self.terminal_critic, self.done, 1,
@@ -1445,7 +1548,7 @@ class TrainingEngine(Engine):
                     seed=self.seed, training=int(self.train), initial=2, done=self.done,
                     write_to_actor_obs=not self.actor_blind_terrain,
                 )
-            wp.launch(fast_env.fused_critic_2d, (self.n, 32), inputs=self._fe_critic_args + [self.spec.dof, self.contacts.num_support, 2])
+            self._fast_critic(2)
             if self.terrain is not None:
                 self.terrain.write_critic_terrain(
                     self.q, self.obs, self.critic, self.terminal_obs, self.terminal_critic, self.done, 2,

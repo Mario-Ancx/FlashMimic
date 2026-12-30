@@ -34,6 +34,7 @@ from flashmimic.config_schema import (
     normalize_joint_pos_scale,
     reconcile_robot_and_task_declarations,
     validate_dotted_targets,
+    validate_gpu_ref_cache_frames,
 )
 from flashmimic.engine.schedule import TrainingScheduleConfig
 from flashmimic.tasks.constants import GROUND_GEOM_NAMES, GROUND_SUPPORT_BODY_NAMES
@@ -527,6 +528,7 @@ def validate_flashmimic_config(
             f"flashmimic.future_frame_offsets must be strictly increasing ints >= 1, got {offsets!r}"
         )
 
+    cache_frames = validate_gpu_ref_cache_frames(fm.get("gpu_ref_cache_frames", 0), max(offsets))
     fine_mode = fm.get("fine_local_reward")
     if fine_mode not in ("off", "dual", "dual_ee"):
         raise ValueError(
@@ -629,7 +631,7 @@ def validate_flashmimic_config(
             UserWarning,
             stacklevel=2,
         )
-    return dict(fm)
+    return dict(fm, gpu_ref_cache_frames=cache_frames)
 
 
 DEFAULT_TERRAIN_PROB_KNOTS: list[list[float]] = [
@@ -948,6 +950,7 @@ def load_config(
         if isinstance(core_val, (str, Path)) and str(core_val).strip():
             cfg["flashmimic"]["source_core_index"] = str(Path(core_val).expanduser().resolve())
         fm = validate_flashmimic_config(cfg, require_core_index=False)
+        cfg["flashmimic"]["gpu_ref_cache_frames"] = fm["gpu_ref_cache_frames"]
         motion_params = (
             cfg.setdefault("env", {})
             .setdefault("commands", {})

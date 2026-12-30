@@ -120,12 +120,17 @@ def _fold_post_norm_for_export(actor: nn.Module) -> tuple[nn.Module, bool]:
         or not isinstance(linear, nn.Linear)
         or post_norm.weight.ndim != 1
         or linear.weight.ndim != 2
-        or int(linear.weight.shape[1]) != int(post_norm.weight.shape[0])
     ):
+        return actor, False
+    # A paired actor shares its scale across the two hidden halves.
+    expand = getattr(post_norm, "expanded_weight", None)
+    with torch.no_grad():
+        scale = expand() if callable(expand) else post_norm.weight
+    if linear.weight.shape[1] != scale.shape[0]:
         return actor, False
     folded = copy.deepcopy(actor).eval()
     with torch.no_grad():
-        pw = folded.post_norm.weight.detach().to(torch.float64)
+        pw = scale.detach().to(torch.float64)
         mw = folded.predictor.mean_w.w.weight.detach().to(torch.float64)
         folded.predictor.mean_w.w.weight.copy_(
             (mw * pw.unsqueeze(0)).to(folded.predictor.mean_w.w.weight.dtype)

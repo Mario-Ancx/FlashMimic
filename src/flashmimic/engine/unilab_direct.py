@@ -46,10 +46,11 @@ from unilab.base.torch_env import TorchEnv, TorchEnvState
 from unisim.backend.base import SimBackend
 
 from flashmimic.assets.scene import materialize_scene
+from flashmimic.config_schema import validate_gpu_ref_cache_frames
 from flashmimic.robots import G1, T800, RobotSpec, from_cfg
 
 from .motion import load_store_tensor
-from .sim import TrainingEngine, _require_mj_mjw_version, extract_drive, prepare_mjcf_xml
+from .sim import TrainingEngine, _require_mj_mjw_version, extract_drive, prepare_mjcf_xml, resolve_future_offsets
 
 DIRECT_G1_TASK_NAME = "FlashMimicDirectG1Tracking"
 DIRECT_T800_TASK_NAME = "FlashMimicDirectT800Tracking"
@@ -224,6 +225,7 @@ class FlashMimicDirectEnvCfg(EnvCfg):
     motion_store_dir: str | None = None
     motion_manifest_path: str | None = None
     fast_env: bool = True
+    gpu_ref_cache_frames: int = 0
     terrain_pack: Any = None
     terrain_box_slots: int = 0
     trim: bool = False
@@ -241,7 +243,7 @@ class FlashMimicDirectEnvCfg(EnvCfg):
     pre_capture_check: Callable[[Any], None] | None = None
 
 
-def _resolve_run_config(cfg: FlashMimicDirectEnvCfg) -> dict[str, Any]:
+def _load_run_config(cfg: FlashMimicDirectEnvCfg) -> dict[str, Any]:
     raw = cfg.run_config
     if raw is None:
         from flashmimic.config import load_config
@@ -260,6 +262,18 @@ def _resolve_run_config(cfg: FlashMimicDirectEnvCfg) -> dict[str, Any]:
     else:
         raise TypeError(f"Unsupported run_config type: {type(raw).__name__}")
     return deepcopy(doc["config"] if "config" in doc else doc)
+
+
+def _resolve_run_config(cfg: FlashMimicDirectEnvCfg) -> dict[str, Any]:
+    run_cfg = _load_run_config(cfg)
+    fm = run_cfg.setdefault("flashmimic", {})
+    motion = run_cfg.get("env", {}).get("commands", {}).get("motion", {}).get("params", {})
+    offsets = resolve_future_offsets(motion.get("future_frame_offsets", fm.get("future_frame_offsets")))
+    # A nonzero Direct option also enables caching for callers without a recipe.
+    direct_width = validate_gpu_ref_cache_frames(cfg.gpu_ref_cache_frames, max(offsets))
+    recipe_width = validate_gpu_ref_cache_frames(fm.get("gpu_ref_cache_frames", 0), max(offsets))
+    fm["gpu_ref_cache_frames"] = direct_width or recipe_width
+    return run_cfg
 
 
 def _resolve_motion_tensors(
@@ -352,6 +366,13 @@ class FlashMimicDirectEnv(TorchEnv):
 
         handles = _UnisimMjwarpDirectAdapter.native_handles(backend)
         required_fields: list[str] = ["body_mass", "body_inertia", "body_ipos", "geom_friction"]
+        wrist_load_dr = self._run_cfg.get("env", {}).get("wrist_load_dr")
+        if wrist_load_dr is not None and float(wrist_load_dr[0]) > 0.0 and float(wrist_load_dr[1]) > 0.0:
+            for k in ("body_subtreemass", "body_invweight0", "dof_invweight0", "actuator_acc0"):
+                if k not in required_fields:
+                    required_fields.append(k)
+            if int(handles.cpu_model.ntendon) > 0 and "tendon_invweight0" not in required_fields:
+                required_fields.append("tendon_invweight0")
         hdr_raw = self._run_cfg.get("env", {}).get("hardware_dr")
         if hdr_raw is not None:
             from .hardware_dr import extra_model_batch_fields, parse_hardware_dr_config
@@ -512,8 +533,6 @@ class FlashMimicDirectEnv(TorchEnv):
             self.world.terrain.reset_slip_streak(mask)
             self.world.terrain.apply_for_clips(self.world.clip, mask)
         if self.world.fast_env:
-            from . import fast_env
-
             self.world._fast_transition(2)
             self.world._reset_delay(mask)
             import mujoco_warp as mw
@@ -525,11 +544,7 @@ class FlashMimicDirectEnv(TorchEnv):
                     seed=self.world.seed, training=int(self.world.train), initial=2, done=mask,
                     write_to_actor_obs=not self.world.actor_blind_terrain,
                 )
-            wp.launch(
-                fast_env.fused_critic_2d,
-                (self.world.n, 32),
-                inputs=self.world._fe_critic_args + [self.spec.dof, self.world.contacts.num_support, 2],
-            )
+            self.world._fast_critic(2)
             if self.world.terrain is not None:
                 self.world.terrain.write_critic_terrain(
                     self.world.q, self.world.obs, self.world.critic,

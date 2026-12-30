@@ -33,12 +33,12 @@ def make_learner(cfg, critic_dim, obs_dim=None, *, spec=None, device="cuda:0"):
         temp_initial_value temp_target_sigma temp_target_entropy actor_bc_alpha
         actor_noise_zeta_mu actor_noise_zeta_max actor_config c51_per actor_ema_half_lives
         learning_rate_init learning_rate_peak learning_rate_end learning_rate_warmup_steps
-        learning_rate_decay_steps lr_cosine_power temperature_lr temperature_lr_end min_log_temp
+        learning_rate_decay_steps lr_cosine_power critic_lr_scale temperature_lr temperature_lr_end min_log_temp
         normalize_reward normalized_g_max n_step obs_normalization amp_dtype use_compile
         compile_full_objectives compile_options compile_native_batch_norm
         compile_in_graph_batch_norm single_path_actor_next_obs use_learner_cuda_graph
         actor_update_every use_whole_cycle_cuda_graph actor_normalize_parameters
-        critic_normalize_parameters crossq_joint_bn crossq_use_target_net""".split()
+        critic_normalize_parameters critic_single_batch_bn crossq_joint_bn crossq_use_target_net""".split()
     eff_obs_dim = spec.actor_dim if obs_dim is None else int(obs_dim)
     learner = SonicFlashSACLearner(
         obs_dim=eff_obs_dim, action_dim=spec.dof, critic_obs_dim=critic_dim, device=device,
@@ -95,7 +95,11 @@ class FlashSAC:
         self.n = n = algo["num_envs"]
         self.obs_dim = eff_obs_dim
         self.batch = algo["batch_size"]
+        compact_replay = ap.get("compact_replay", cfg["training"].get("compact_replay", False))
+        # Compact sampling needs a committed successor even for a one-step tail.
         self.learning_starts = algo["learning_starts"]
+        if compact_replay:
+            self.learning_starts = max(2, self.learning_starts)
         self.direct_mirror = bool(direct_mirror)
         self.fused_add_step = bool(fused_add_step)
         self.fast_pipeline = bool(fast_pipeline)
@@ -114,6 +118,7 @@ class FlashSAC:
             num_buckets=ap.get("replay_num_buckets", 2000), seed=algo["seed"],
             replay_batch_transform=build_replay_batch_transform(ap["replay_batch_transform"]),
             c51_per_cfg=parse_c51_per_config(ap["c51_per"]),
+            compact_replay=compact_replay,
             clamp_finite_rewards_in_replay=bool(ap.get("clamp_finite_rewards_in_replay", False)),
         )
         self.kwargs = dict(
@@ -134,20 +139,57 @@ class FlashSAC:
         self.worker = torch.cuda.Stream()
         self.updates = 0
         self.env_steps = 0
+        self._wall_clock_progress: float | None = None
+        self._wall_clock_total_updates: int | None = None
+
+    def set_wall_clock_progress(
+        self,
+        progress: float | None,
+        *,
+        total_updates: int | None = None,
+        refresh_tensors: bool = False,
+    ) -> None:
+        """Bind learner & PER schedules to normalized wall-clock progress in [0.0, 1.0]."""
+        if progress is None:
+            self._wall_clock_progress = None
+            self.learner.set_wall_clock_progress(None)
+            if self.ring.c51_per is not None:
+                self.ring.c51_per._external_schedule_clock = False
+            return
+        p = min(1.0, max(0.0, float(progress)))
+        self._wall_clock_progress = p
+        if total_updates is not None:
+            self._wall_clock_total_updates = int(total_updates)
+        self.learner.set_wall_clock_progress(
+            p, total_updates=self._wall_clock_total_updates, refresh_tensors=refresh_tensors
+        )
+        per = self.ring.c51_per
+        if per is not None:
+            per._external_schedule_clock = True
+            if refresh_tensors and self._wall_clock_total_updates is not None:
+                v_step = p * float(self._wall_clock_total_updates)
+                per.update_beta_for_iteration(v_step)
+                if hasattr(per, "update_alpha_for_iteration"):
+                    per.update_alpha_for_iteration(v_step)
 
     def sync_ring_meta(self):
         self.ring.ptr[0], self.ring.size[0] = self.ring._ptr_int, self.ring._size_int
 
     def update(self, signal_event=None):
         step = self.updates + 1
+        sched_step = (
+            self._wall_clock_progress * float(self._wall_clock_total_updates)
+            if (self._wall_clock_progress is not None and self._wall_clock_total_updates is not None)
+            else step
+        )
         ring = self.ring
         per = ring.c51_per
         # Always advance PER beta & alpha before DirectMirror sampling.
         if per is not None:
-            per.update_beta_for_iteration(step)
+            per.update_beta_for_iteration(sched_step)
             if hasattr(per, "update_alpha_for_iteration"):
-                per.update_alpha_for_iteration(step)
-        self.learner.update_gamma_for_iteration(step)
+                per.update_alpha_for_iteration(sched_step)
+        self.learner.update_gamma_for_iteration(sched_step)
         batch = None
         if getattr(self, "direct_mirror", False):
             static = getattr(self.learner, "_update_cycle_static_batch", None)

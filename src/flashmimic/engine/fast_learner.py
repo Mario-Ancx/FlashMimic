@@ -38,6 +38,7 @@ if _HAS_TRITON:
         ACT_OFF: tl.constexpr, CRITIC_OFF: tl.constexpr, NCRITIC_OFF: tl.constexpr,
         HAS_SCALARS: tl.constexpr, HAS_SCALAR_REW: tl.constexpr, CLAMP_FINITE: tl.constexpr,
         IS_FP16: tl.constexpr,
+        term_storage, term_slots, COMPACT: tl.constexpr, DEDUP_G1: tl.constexpr,
         R_COL: tl.constexpr, D_COL: tl.constexpr, T_COL: tl.constexpr, BLOCK: tl.constexpr,
     ):
         row = tl.program_id(0).to(tl.int64)
@@ -45,6 +46,9 @@ if _HAS_TRITON:
         dst = storage_ptr + dst_idx * SW
         is_done, is_trunc = tl.load(done_ptr + row) > 0, tl.load(trunc_ptr + row) > 0
         bad_mask = tl.zeros((), dtype=tl.int32)
+        if COMPACT:
+            slot = tl.load(term_slots + row).to(tl.int64)
+            terminal = term_storage + slot * (SW - ACT)
 
         c0, c1 = tl.load(channels_ptr + row * 4 + 0), tl.load(channels_ptr + row * 4 + 1)
         c2, c3 = tl.load(channels_ptr + row * 4 + 2), tl.load(channels_ptr + row * 4 + 3)
@@ -111,7 +115,10 @@ if _HAS_TRITON:
             po_bad = po_bad + tl.sum((m & (~_is_representable_storage(po, IS_FP16))).to(tl.int32), axis=0)
             no_bad = no_bad + tl.sum((m & (~_is_representable_storage(no, IS_FP16))).to(tl.int32), axis=0)
             tl.store(dst + OBS_OFF + col, po.to(dst.dtype.element_ty), mask=m)
-            tl.store(dst + NOBS_OFF + col, no.to(dst.dtype.element_ty), mask=m)
+            if COMPACT:
+                tl.store(terminal + col, no.to(dst.dtype.element_ty), mask=m & is_done)
+            else:
+                tl.store(dst + NOBS_OFF + col, no.to(dst.dtype.element_ty), mask=m)
         bad_mask = bad_mask | tl.where(po_bad > 0, 1, 0) | tl.where(no_bad > 0, 2, 0)
 
         nc_src = tl.where(is_done, term_critic_ptr, next_critic_ptr)
@@ -133,8 +140,19 @@ if _HAS_TRITON:
                 pc, nc = _clamp_finite_only(pc, pc_f, 60000.0), _clamp_finite_only(nc, nc_f, 60000.0)
             pc_bad = pc_bad + tl.sum((m & (~_is_representable_storage(pc, IS_FP16))).to(tl.int32), axis=0)
             nc_bad = nc_bad + tl.sum((m & (~_is_representable_storage(nc, IS_FP16))).to(tl.int32), axis=0)
-            tl.store(dst + CRITIC_OFF + col, pc.to(dst.dtype.element_ty), mask=m)
-            tl.store(dst + NCRITIC_OFF + col, nc.to(dst.dtype.element_ty), mask=m)
+            # Check every input above, even when only unique columns are written.
+            if COMPACT:
+                if DEDUP_G1:
+                    keep = m & (((col >= 730) & (col < 1505)) | (col >= 1795))
+                    offset = OBS + col - tl.where(col < 1505, 730, 1020)
+                else:
+                    keep = m
+                    offset = OBS + col
+                tl.store(dst + offset, pc.to(dst.dtype.element_ty), mask=keep)
+                tl.store(terminal + offset, nc.to(dst.dtype.element_ty), mask=keep & is_done)
+            else:
+                tl.store(dst + CRITIC_OFF + col, pc.to(dst.dtype.element_ty), mask=m)
+                tl.store(dst + NCRITIC_OFF + col, nc.to(dst.dtype.element_ty), mask=m)
         bad_mask = bad_mask | tl.where(pc_bad > 0, 64, 0) | tl.where(nc_bad > 0, 128, 0)
 
         is_bad = bad_mask != 0
@@ -284,6 +302,9 @@ def _fused_ring_add_step_eager(ring, prev_obs, prev_critic, world) -> tuple[int,
         )
     rew_out = torch.where(row_bad, ring._nan_f32, rew)
     scalars = torch.stack([rew_out, done_b.float(), world.timeout.bool().float()], dim=1)
+    if ring.compact_replay:
+        ring._write_compact(po, pc, act, scalars, no, nc, ch)
+        return start, start + n
     src_off = 0
     for dst_off, length in _ring_spans(start, start + n, ring.capacity):
         dst = ring._gpu_storage[dst_off : dst_off + length]
@@ -312,6 +333,7 @@ def fused_ring_add_step_data(ring, prev_obs, prev_critic, world) -> tuple[int, i
         or getattr(ring, "_trace_finite", False)
         or ring._critic_dim <= 0
         or ring._gpu_vec_rewards is None
+        or (ring.compact_replay and (ring._vec_reward_dim != 4 or ring._action_dim > 64))
     ):
         return _fused_ring_add_step_eager(ring, prev_obs, prev_critic, world)
     n, start = int(prev_obs.shape[0]), ring._ptr_int
@@ -320,6 +342,8 @@ def fused_ring_add_step_data(ring, prev_obs, prev_critic, world) -> tuple[int, i
     has_scalar_rew = raw_scalar is not None
     clamp_finite = bool(getattr(ring, "_clamp_finite_rewards_in_replay", False))
     is_fp16 = ring._storage_dtype == torch.float16
+    compact = ring.compact_replay
+    slots = ring._reserve_terminal_slots(prev_obs, prev_critic, world.done) if compact else None
     _ring_add_step_kernel[(n,)](
         ring._gpu_storage, ring._gpu_scalars if has_scalars else ring._gpu_storage,
         ring._gpu_vec_rewards, prev_obs, world.obs, world.terminal_obs,
@@ -328,9 +352,10 @@ def fused_ring_add_step_data(ring, prev_obs, prev_critic, world) -> tuple[int, i
         raw_scalar if has_scalar_rew else world.channels,
         ring._nonfinite_flag, ring._nonfinite_field_mask, ring._finite_clamp_counts,
         start, float("nan"), ring.capacity, ring._storage_width, ring._obs_dim, ring._critic_dim,
-        ring._action_dim, ring._obs_sl.start, ring._nobs_sl.start, ring._act_sl.start,
+        ring._action_dim, ring._obs_sl.start, ring._nobs_sl.start,
+        ring._state_width if compact else ring._act_sl.start,
         ring._critic_sl.start, ring._ncritic_sl.start, has_scalars, has_scalar_rew, clamp_finite,
-        is_fp16,
+        is_fp16, ring._term_storage if compact else None, slots, compact, ring._dedup_g1,
         ring._rew_col, ring._done_col, ring._trunc_col, 512, num_warps=8,
     )
     return start, start + n

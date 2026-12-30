@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from flashmimic.engine.schedule import eval_sampler_probs
 from flashmimic.robots import G1, RobotSpec
 
 BODIES = list(G1.bodies)
@@ -561,12 +562,45 @@ class Sampling:
         excluded_clips=None,
         clip_balance_weights=None,
         device=None,
+        fail_prior=1.0,
+        visit_prior=1.0,
+        base_rewind=200,
+        fail_decay=1.0,
     ):
         import torch
 
         self.fail_mix = float(fail_mix)
         if not (0.0 <= self.fail_mix <= 1.0):
             raise ValueError(f"invalid fail_mix: {fail_mix!r}")
+        if (
+            isinstance(fail_prior, bool)
+            or not isinstance(fail_prior, (int, float))
+            or not math.isfinite(float(fail_prior))
+            or float(fail_prior) <= 0.0
+        ):
+            raise ValueError(f"invalid fail_prior: {fail_prior!r}")
+        if (
+            isinstance(visit_prior, bool)
+            or not isinstance(visit_prior, (int, float))
+            or not math.isfinite(float(visit_prior))
+            or float(visit_prior) <= 0.0
+        ):
+            raise ValueError(f"invalid visit_prior: {visit_prior!r}")
+        if isinstance(base_rewind, bool) or not isinstance(base_rewind, int) or base_rewind < 1:
+            raise ValueError(f"invalid base_rewind: {base_rewind!r}")
+        if (
+            isinstance(fail_decay, bool)
+            or not isinstance(fail_decay, (int, float))
+            or not math.isfinite(float(fail_decay))
+            or not (0.0 < float(fail_decay) <= 1.0)
+        ):
+            raise ValueError(f"invalid fail_decay: {fail_decay!r}")
+        self.fail_prior = float(fail_prior)
+        self.visit_prior = float(visit_prior)
+        self.base_rewind = int(base_rewind)
+        self.fail_decay = float(fail_decay)
+        self._exc_schedule: tuple[torch.Tensor, torch.Tensor, float, float, float, float] | None = None
+        self._exc_last_alpha: float | None = None
 
         lengths = np.diff(np.r_[0, ends])
         count = (lengths + 49) // 50
@@ -641,9 +675,58 @@ class Sampling:
 
     def reset(self):
         self.steps = 0
-        self.fail.fill_(1.0)
-        self.visit.fill_(1.0)
+        self.fail.fill_(self.fail_prior)
+        self.visit.fill_(self.visit_prior)
+        if self._exc_schedule is not None:
+            self._exc_last_alpha = None
+            self._update_excitation_balance(0.0)
         self.refresh()
+
+    def install_excitation_schedule(
+        self,
+        *,
+        bal_2d,
+        bal_3d,
+        start_blend: float,
+        end_blend: float,
+        start_frac: float,
+        end_frac: float,
+    ) -> None:
+        """Install CUDA-graph-safe two-stage 3D->2D excitation blend schedule."""
+        self._exc_schedule = (
+            bal_2d.to(dtype=self.balance.dtype, device=self.device).clone(),
+            bal_3d.to(dtype=self.balance.dtype, device=self.device).clone(),
+            float(start_blend),
+            float(end_blend),
+            float(start_frac),
+            float(end_frac),
+        )
+        self._exc_last_alpha = float(start_blend)
+
+    def _update_excitation_balance(self, frac: float) -> None:
+        if self._exc_schedule is None:
+            return
+        import torch
+
+        bal_2d, bal_3d, a0, a1, f0, f1 = self._exc_schedule
+        f = min(1.0, max(0.0, float(frac)))
+        if f <= f0:
+            alpha = a0
+        elif f >= f1 or f1 <= f0:
+            alpha = a1
+        else:
+            alpha = a0 + (a1 - a0) * (f - f0) / (f1 - f0)
+        if (
+            self._exc_last_alpha is not None
+            and abs(alpha - self._exc_last_alpha) < 1e-3
+            and alpha not in (a0, a1)
+        ):
+            return
+        self._exc_last_alpha = alpha
+        torch.lerp(bal_3d, bal_2d, alpha, out=self.balance)
+
+    def set_schedule(self, frac: float) -> None:
+        self._update_excitation_balance(float(frac))
 
     def advance(self):
         # Host-side graph selection counts environment steps, including replay prefill.
@@ -669,6 +752,10 @@ class Sampling:
     def refresh(self):
         import torch
 
+        if self.fail_decay < 1.0:
+            d = self.fail_decay
+            self.fail.sub_(self.fail_prior).mul_(d).add_(self.fail_prior)
+            self.visit.sub_(self.visit_prior).mul_(d).add_(self.visit_prior)
         rate = (self.fail / self.visit).double()
         rate = torch.minimum(rate, rate.mean() * 200.0)
         w = (0.9 * rate / rate.sum() + 0.1 / len(rate)) * self.weights
@@ -689,9 +776,22 @@ class Sampling:
         local = (
             self.begin[b]
             + (draw() * self.sizes[b]).long()
-            - torch.randint(200, (n,), device=self.device)
+            - torch.randint(self.base_rewind, (n,), device=self.device)
         )
         return clip.int(), (self.base[clip] + local.clamp_min(0)).int()
+
+
+def critical_rewind_range(value: Sequence[int] | None) -> tuple[int, int]:
+    """Inclusive prototype rewind window in frames."""
+    if value is None:
+        return 15, 75
+    if (
+        not isinstance(value, Sequence) or len(value) != 2
+        or any(isinstance(n, bool) or not isinstance(n, (int, np.integer)) for n in value)
+        or not 1 <= value[0] <= value[1]
+    ):
+        raise ValueError("flashmimic.crit_rewind_range must be [min_frames, max_frames] with 1 <= min <= max")
+    return int(value[0]), int(value[1])
 
 
 class PrototypeCriticalSampling(Sampling):
@@ -708,20 +808,22 @@ class PrototypeCriticalSampling(Sampling):
         num_envs,
         *,
         core_sha256=None,
-        rewind=(15, 75),
+        rewind=None,
         schedule_mode="standard",
         excluded_clips=None,
         device=None,
+        fail_mix=None,
+        fail_prior=1.0,
+        visit_prior=1.0,
+        base_rewind=200,
+        fail_decay=1.0,
     ):
         import torch
 
         self.num_envs = int(num_envs)
         self.schedule_mode = str(schedule_mode)
-        if self.schedule_mode not in ("standard", "fast_decay", "hard_tail"):
-            raise ValueError(f"invalid schedule_mode: {schedule_mode!r}")
-        self.rewind_min, self.rewind_max = int(rewind[0]), int(rewind[1])
-        if not (1 <= self.rewind_min <= self.rewind_max):
-            raise ValueError("invalid rewind window")
+        eval_sampler_probs(self.schedule_mode, 0.0)  # Validate before loading assets.
+        self.rewind_min, self.rewind_max = critical_rewind_range(rewind)
         path = Path(core_index)
         raw_bytes = path.read_bytes()
         if core_sha256 is not None and hashlib.sha256(raw_bytes).hexdigest() != core_sha256:
@@ -744,12 +846,21 @@ class PrototypeCriticalSampling(Sampling):
         if not self._core_list:
             raise ValueError("all core clips excluded")
         self._lengths_arr = np.diff(np.r_[0, ends])
+        eff_fail_mix = (
+            float(fail_mix)
+            if fail_mix is not None
+            else (0.65 if self.schedule_mode in ("hard_tail", "fast_10m_v2", "sprint_air_10m") else 0.5)
+        )
         super().__init__(
             ref,
             ends,
-            fail_mix=0.65 if self.schedule_mode == "hard_tail" else 0.5,
+            fail_mix=eff_fail_mix,
             excluded_clips=excl_set,
             device=device,
+            fail_prior=fail_prior,
+            visit_prior=visit_prior,
+            base_rewind=base_rewind,
+            fail_decay=fail_decay,
         )
         self.core_clips = torch.as_tensor(self._core_list, dtype=torch.long, device=self.device)
         self.clip_lengths = torch.as_tensor(self._lengths_arr, dtype=torch.long, device=self.device)
@@ -765,36 +876,9 @@ class PrototypeCriticalSampling(Sampling):
             self.p_crit.fill_(0.0)
 
     def set_schedule(self, frac):
-        f = min(1.0, max(0.0, float(frac)))
-        if self.schedule_mode == "hard_tail":
-            if f <= 0.06:
-                pc, pr = 1.0, 0.0
-            elif f <= 0.22:
-                t = (f - 0.06) / 0.16
-                pc, pr = 1.0 - t, 0.40 * t
-            elif f <= 0.72:
-                pc, pr = 0.0, 0.40 - 0.22 * (f - 0.22) / 0.50
-            else:
-                pc, pr = 0.0, 0.18
-        elif self.schedule_mode == "fast_decay":
-            if f <= 0.06:
-                pc, pr = 1.0, 0.0
-            elif f <= 0.22:
-                t = (f - 0.06) / 0.16
-                pc, pr = 1.0 - t, 0.40 * t
-            elif f <= 0.70:
-                pc, pr = 0.0, 0.40 - 0.32 * (f - 0.22) / 0.48
-            else:
-                pc, pr = 0.0, 0.08
-        else:
-            if f <= 0.10:
-                pc, pr = 1.0, 0.0
-            elif f <= 0.30:
-                pc, pr = 1.0 - (f - 0.10) / 0.20, 0.50
-            elif f <= 0.80:
-                pc, pr = 0.0, 0.50 - 0.40 * (f - 0.30) / 0.50
-            else:
-                pc, pr = 0.0, 0.10
+        f = float(frac)
+        self._update_excitation_balance(f)
+        pc, pr = eval_sampler_probs(self.schedule_mode, f)
         self.p_core.fill_(pc)
         self.p_crit.fill_(pr)
 

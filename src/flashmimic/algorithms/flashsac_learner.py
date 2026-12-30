@@ -16,7 +16,7 @@ import inspect
 import logging
 import math
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 import torch
@@ -44,6 +44,32 @@ from .vector_c51 import (
 _LOGGER = logging.getLogger(__name__)
 
 _BASE_ACTOR_METRICS = ("Loss/actor", "Loss/entropy", "Policy/temperature", "Loss/temperature")
+
+
+def _build_powered_cosine_lambda(
+    init_lr: float,
+    peak_lr: float,
+    end_lr: float,
+    warmup_steps: int,
+    decay_steps: int,
+    cosine_power: float,
+) -> Callable[[int | float], float]:
+    """Linear warmup followed by powered cosine decay."""
+    if cosine_power == 1.0:
+        return build_lr_lambda(init_lr, peak_lr, end_lr, warmup_steps, decay_steps)
+    init_ratio = init_lr / peak_lr if peak_lr > 0 else 1.0
+    end_ratio = end_lr / peak_lr if peak_lr > 0 else 1.0
+    warmup_steps = max(int(warmup_steps), 0)
+    decay_steps = max(int(decay_steps), warmup_steps + 1)
+
+    def schedule(step: int | float) -> float:
+        if warmup_steps > 0 and step < warmup_steps:
+            return init_ratio + (1.0 - init_ratio) * (float(step) / float(warmup_steps))
+        progress = min(max((float(step) - warmup_steps) / float(decay_steps - warmup_steps), 0.0), 1.0)
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return end_ratio + (1.0 - end_ratio) * cosine**cosine_power
+
+    return schedule
 
 
 def target_entropy_from_sigma(action_dim: int, sigma: float) -> float:
@@ -96,7 +122,11 @@ class SonicFlashSACLearner(FlashSACLearner):
         batch_size = next_obs.shape[0]
         mids = mid_weight.shape[1]
         ent_w = self._vec_c51_entropy_weights.view(1, cfg.num_channels)
-        obs_all = torch.cat([critic_obs, critic_next_obs], dim=0)
+        single = self.critic_single_batch_bn
+        if single:
+            obs_o, obs_t = critic_obs, critic_next_obs
+        else:
+            obs_o = obs_t = torch.cat([critic_obs, critic_next_obs], dim=0)
         with torch.no_grad():
             with self._autocast():
                 if mids > 0:
@@ -116,7 +146,10 @@ class SonicFlashSACLearner(FlashSACLearner):
                     next_actions, actor_info = self.actor(next_obs, training=False)
                     actor_entropy = self.temperature().detach() * actor_info["log_prob"]
                     mid_entropy = None
-                act_all = torch.cat([actions, next_actions], dim=0)
+                if single:
+                    act_o, act_t = actions, next_actions
+                else:
+                    act_o = act_t = torch.cat([actions, next_actions], dim=0)
                 use_half = bool(getattr(self, "_critic_half_predictor", False))
                 use_fused = bool(getattr(self, "_fused_vector_c51", False))
                 if use_half or use_fused:
@@ -139,19 +172,19 @@ class SonicFlashSACLearner(FlashSACLearner):
                         and can_use_fused_vector_c51(
                             num_ensemble=int(self.critic.predictor.logit_w.weight.shape[0]),
                             num_bins=int(self.critic.predictor.num_bins),
-                            device=obs_all.device,
+                            device=obs_t.device,
                             q_aggregation=self.q_aggregation,
                             critic_target_reduction=self.critic_target_reduction,
                         )
                     )
                 if use_half or use_fused:
-                    x_t = critic_trunk_forward(self.target_critic, obs_all, act_all, training=True)
-                    if use_half:
+                    x_t = critic_trunk_forward(self.target_critic, obs_t, act_t, training=True)
+                    if use_half and not single:
                         x_t = x_t[:, batch_size:]
                     x_t = self.target_critic.post_norm(x_t)
                     if use_fused:
                         next_lw, next_bias = vector_c51_head_raw_lw(self.target_critic.predictor, x_t)
-                        if not use_half:
+                        if not use_half and not single:
                             next_lw = next_lw[:, batch_size:]
                         next_q_values = None
                         next_q_log_probs_full = None
@@ -161,16 +194,19 @@ class SonicFlashSACLearner(FlashSACLearner):
                         )
                         next_q_values = torch.empty(
                             (next_q_log_probs_full.shape[0], batch_size, cfg.num_channels),
-                            device=obs_all.device,
+                            device=obs_t.device,
                             dtype=next_q_log_probs_full.dtype,
                         )
                     else:
                         next_q_values, q_info_half = self.target_critic.predictor(x_t)
                         next_q_log_probs_full = q_info_half["log_prob"]
                 else:
-                    qs_all, q_info_all = self.target_critic(obs_all, act_all, training=True)
-                    next_q_values = qs_all.chunk(2, dim=1)[1]
-                    next_q_log_probs_full = q_info_all["log_prob"].chunk(2, dim=1)[1]
+                    qs_all, q_info_all = self.target_critic(obs_t, act_t, training=True)
+                    next_q_values = qs_all
+                    next_q_log_probs_full = q_info_all["log_prob"]
+                    if not single:
+                        next_q_values = next_q_values.chunk(2, dim=1)[1]
+                        next_q_log_probs_full = next_q_log_probs_full.chunk(2, dim=1)[1]
                 channel_supports = cast(torch.Tensor, self.target_critic.predictor.channel_supports)
             if mid_entropy is not None:
                 if mid_weight.ndim == 3:
@@ -192,12 +228,12 @@ class SonicFlashSACLearner(FlashSACLearner):
                     else bootstrap_discount.view(-1, 1)
                 )
             if use_fused:
-                x_o = critic_trunk_forward(self.critic, obs_all, act_all, training=True)
-                if use_half:
+                x_o = critic_trunk_forward(self.critic, obs_o, act_o, training=True)
+                if use_half and not single:
                     x_o = x_o[:, :batch_size]
                 x_o = self.critic.post_norm(x_o)
                 pred_lw, pred_bias = vector_c51_head_raw_lw(self.critic.predictor, x_o)
-                if not use_half:
+                if not use_half and not single:
                     pred_lw = pred_lw[:, :batch_size]
                 critic_loss, _, fused_sample_losses = fused_vector_c51_critic_losses(
                     next_lw,
@@ -222,12 +258,14 @@ class SonicFlashSACLearner(FlashSACLearner):
                     sample_losses = fused_sample_losses
             else:
                 if use_half:
-                    x_o = critic_trunk_forward(self.critic, obs_all, act_all, training=True)
-                    x_o = self.critic.post_norm(x_o[:, :batch_size])
+                    x_o = critic_trunk_forward(self.critic, obs_o, act_o, training=True)
+                    x_o = self.critic.post_norm(x_o if single else x_o[:, :batch_size])
                     pred_log_probs = vector_c51_head_log_probs_only(self.critic.predictor, x_o)
                 else:
-                    _, pred_info_all = self.critic(obs_all, act_all, training=True)
-                    pred_log_probs = pred_info_all["log_prob"].chunk(2, dim=1)[0]
+                    _, pred_info_all = self.critic(obs_o, act_o, training=True)
+                    pred_log_probs = pred_info_all["log_prob"]
+                    if not single:
+                        pred_log_probs = pred_log_probs.chunk(2, dim=1)[0]
                 if is_weights is None:
                     critic_loss, _ = vector_c51_critic_losses(
                         next_q_values,
@@ -576,6 +614,7 @@ class SonicFlashSACLearner(FlashSACLearner):
         compile_actor_inference_cudagraph: bool = False,
         actor_update_every: int = 1,
         c51_per: Mapping[str, Any] | None = None,
+        critic_single_batch_bn: bool = False,
         crossq_joint_bn: bool = False,
         crossq_use_target_net: bool = False,
         actor_lr_decay_steps: int | None = None,
@@ -584,6 +623,7 @@ class SonicFlashSACLearner(FlashSACLearner):
         temperature_lr_end: float | None = None,
         min_log_temp: float | None = None,
         lr_cosine_power: float = 1.0,
+        critic_lr_scale: float = 1.0,
         **kwargs: Any,
     ) -> None:
         from .c51_per import parse_c51_per_config
@@ -597,6 +637,9 @@ class SonicFlashSACLearner(FlashSACLearner):
             raise ValueError("crossq_joint_bn and crossq_use_target_net are not supported")
 
         # Read by the overridden _compile_training_methods during super().__init__.
+        if not isinstance(critic_single_batch_bn, bool):
+            raise ValueError("critic_single_batch_bn must be bool")
+        self.critic_single_batch_bn = critic_single_batch_bn
         self.c51_per_config = parse_c51_per_config(c51_per)
         self._c51_per_enabled = bool(self.c51_per_config.enabled)
         self._compiled_critic_objective_per: Any = None
@@ -663,29 +706,40 @@ class SonicFlashSACLearner(FlashSACLearner):
                 f"lr_cosine_power must be positive and finite, got {lr_cosine_power!r}"
             )
         if self._lr_cosine_power != 1.0:
-            init_r = self._lr_init / float(self._lr_peak) if float(self._lr_peak) > 0 else 1.0
-            end_r = self._lr_end / float(self._lr_peak) if float(self._lr_peak) > 0 else 1.0
-            w_steps = int(self._lr_warmup_steps)
-            d_steps = max(int(self._lr_decay_steps), w_steps + 1)
-            p_pow = float(self._lr_cosine_power)
-
-            def _powered_cosine_schedule(step: int) -> float:
-                if w_steps > 0 and step < w_steps:
-                    prog = float(step) / float(max(w_steps, 1))
-                    return init_r + (1.0 - init_r) * prog
-                prog = min(max((step - w_steps) / float(d_steps - w_steps), 0.0), 1.0)
-                cos_val = 0.5 * (1.0 + math.cos(math.pi * prog))
-                return end_r + (1.0 - end_r) * (cos_val**p_pow)
-
-            self._lr_schedule_fn = _powered_cosine_schedule
+            self._lr_schedule_fn = _build_powered_cosine_lambda(
+                self._lr_init,
+                float(self._lr_peak),
+                self._lr_end,
+                self._lr_warmup_steps,
+                self._lr_decay_steps,
+                self._lr_cosine_power,
+            )
             self.critic_scheduler = torch.optim.lr_scheduler.LambdaLR(
-                self.critic_optimizer, _powered_cosine_schedule
+                self.critic_optimizer, self._lr_schedule_fn
             )
             self.actor_scheduler = torch.optim.lr_scheduler.LambdaLR(
-                self.actor_optimizer, _powered_cosine_schedule
+                self.actor_optimizer, self._lr_schedule_fn
             )
             self.temperature_scheduler = torch.optim.lr_scheduler.LambdaLR(
-                self.temperature_optimizer, _powered_cosine_schedule
+                self.temperature_optimizer, self._lr_schedule_fn
+            )
+        if (
+            isinstance(critic_lr_scale, bool)
+            or not isinstance(critic_lr_scale, (int, float))
+            or not math.isfinite(float(critic_lr_scale))
+            or float(critic_lr_scale) <= 0.0
+        ):
+            raise ValueError(
+                f"critic_lr_scale must be a positive finite float, got {critic_lr_scale!r}"
+            )
+        self._critic_lr_scale = float(critic_lr_scale)
+        if self._critic_lr_scale != 1.0:
+            for g in self.critic_optimizer.param_groups:
+                g["lr"] = float(self._lr_peak) * self._critic_lr_scale
+                if "initial_lr" in g:
+                    g["initial_lr"] = g["lr"]
+            self.critic_scheduler = torch.optim.lr_scheduler.LambdaLR(
+                self.critic_optimizer, self._lr_schedule_fn
             )
         self._actor_lr_schedule_fn = self._lr_schedule_fn
         self._actor_lr_decay_steps: int | None = None
@@ -699,12 +753,13 @@ class SonicFlashSACLearner(FlashSACLearner):
         elif self.actor_update_every > 1:
             actor_warmup = self._lr_warmup_steps // self.actor_update_every
             actor_decay = max(actor_warmup + 1, self._lr_decay_steps // self.actor_update_every)
-            actor_scheduler_fn = build_lr_lambda(
+            actor_scheduler_fn = _build_powered_cosine_lambda(
                 init_lr=self._lr_init,
                 peak_lr=float(self._lr_peak),
                 end_lr=self._lr_end,
                 warmup_steps=actor_warmup,
                 decay_steps=actor_decay,
+                cosine_power=self._lr_cosine_power,
             )
             self._actor_lr_schedule_fn = actor_scheduler_fn
             self._actor_lr_decay_steps = actor_decay
@@ -768,6 +823,8 @@ class SonicFlashSACLearner(FlashSACLearner):
         self._freeze_critic_in_actor = False
         self._critic_half_predictor = False
         self._fused_vector_c51 = False
+        self._wall_clock_progress: float | None = None
+        self._wall_clock_total_updates: int | None = None
         from .fast_param_ops import fast_param_ops_enabled, install_fast_param_ops
 
         if fast_param_ops_enabled():
@@ -837,12 +894,13 @@ class SonicFlashSACLearner(FlashSACLearner):
             raise ValueError(
                 f"actor_lr_decay_steps ({eff_decay}) must be > actor_lr_warmup_steps ({eff_warmup})"
             )
-        actor_scheduler_fn = build_lr_lambda(
+        actor_scheduler_fn = _build_powered_cosine_lambda(
             init_lr=float(self._lr_init),
             peak_lr=float(self._lr_peak),
             end_lr=float(self._lr_end),
             warmup_steps=eff_warmup,
             decay_steps=eff_decay,
+            cosine_power=self._lr_cosine_power,
         )
         self._actor_lr_schedule_fn = actor_scheduler_fn
         self._actor_lr_decay_steps = eff_decay
@@ -921,12 +979,14 @@ class SonicFlashSACLearner(FlashSACLearner):
             if self._actor_lr_decay_steps is not None
             else int(self._lr_decay_steps)
         )
-        temp_scheduler_fn = build_lr_lambda(
+        temp_scheduler_fn = _build_powered_cosine_lambda(
             init_lr=eff_init,
             peak_lr=eff_peak,
             end_lr=eff_end,
             warmup_steps=eff_warmup,
             decay_steps=eff_decay,
+            # Shipped every-step presets use standard cosine for independent temperature LR.
+            cosine_power=self._lr_cosine_power if self.actor_update_every > 1 else 1.0,
         )
         self._temp_lr_peak = eff_peak
         self._temp_lr_init = eff_init
@@ -1025,16 +1085,68 @@ class SonicFlashSACLearner(FlashSACLearner):
         self._current_ramp_gamma: float | None = None
         self.update_gamma_for_iteration(0)
 
-    def update_gamma_for_iteration(self, iteration: int) -> None:
+    def update_gamma_for_iteration(self, iteration: int | float) -> None:
         assert self.gamma_ramp is not None
         self._ramp_iteration = iteration
         start, end, final = self.gamma_ramp
-        fraction = min(1.0, max(0.0, (iteration - start) / (end - start)))
+        fraction = min(1.0, max(0.0, (float(iteration) - start) / (end - start)))
         gamma = self.gamma + (final - self.gamma) * fraction
         if gamma != self._current_ramp_gamma:
             for exponent, scalar in enumerate(self._discount_scalars):
                 scalar.fill_(gamma**exponent)
             self._current_ramp_gamma = gamma
+
+    def _wall_clock_step_for_scheduler(self, scheduler: Any) -> float | None:
+        if self._wall_clock_progress is None:
+            return None
+        base_u = float(
+            self._wall_clock_total_updates
+            if self._wall_clock_total_updates is not None
+            else self._lr_decay_steps
+        )
+        v_critic = self._wall_clock_progress * base_u
+        if scheduler is self.actor_scheduler or scheduler is self.temperature_scheduler:
+            return v_critic / float(self.actor_update_every)
+        return v_critic
+
+    def set_wall_clock_progress(
+        self,
+        progress: float | None,
+        *,
+        total_updates: int | None = None,
+        refresh_tensors: bool = False,
+    ) -> None:
+        """Drive LR, entropy anneal, and gamma_ramp from normalized wall-clock progress in [0, 1]."""
+        if progress is None:
+            self._wall_clock_progress = None
+            return
+        p = float(progress)
+        if not math.isfinite(p):
+            raise ValueError(f"wall_clock progress must be finite, got {progress!r}")
+        p = min(1.0, max(0.0, p))
+        self._wall_clock_progress = p
+        if total_updates is not None:
+            self._wall_clock_total_updates = int(total_updates)
+        if refresh_tensors:
+            base_u = float(
+                self._wall_clock_total_updates
+                if self._wall_clock_total_updates is not None
+                else self._lr_decay_steps
+            )
+            if self.target_entropy_anneal is not None:
+                self._refresh_target_entropy_anneal(log=False)
+            if self.gamma_ramp is not None:
+                self.update_gamma_for_iteration(p * base_u)
+            for opt, sched in (
+                (self.critic_optimizer, self.critic_scheduler),
+                (self.actor_optimizer, self.actor_scheduler),
+                (self.temperature_optimizer, self.temperature_scheduler),
+            ):
+                wc_step = self._wall_clock_step_for_scheduler(sched)
+                if wc_step is not None:
+                    lr = self._lr_for_scheduler_step(sched, wc_step)
+                    for group in opt.param_groups:
+                        group["lr"] = float(lr)
 
     # -- compile runtime ---------------------------------------------------
 
@@ -1294,16 +1406,30 @@ class SonicFlashSACLearner(FlashSACLearner):
         spec = self.target_entropy_anneal
         assert spec is not None
         actor_updates = int(self.actor_scheduler.last_epoch)
-        step = actor_updates * self.actor_update_every
+        if self._wall_clock_progress is not None:
+            base_u = float(
+                self._wall_clock_total_updates
+                if self._wall_clock_total_updates is not None
+                else self._lr_decay_steps
+            )
+            step_val: int | float = self._wall_clock_progress * base_u
+            should_log = actor_updates == 0 or actor_updates % 5000 == 0
+        else:
+            step_val = actor_updates * self.actor_update_every
+            should_log = step_val in (0, spec["start"], spec["end"]) or step_val % 5000 == 0
         if "initial" not in spec:
             spec["initial"] = float(self.target_entropy)
-        frac = min(1.0, max(0.0, (step - spec["start"]) / (spec["end"] - spec["start"])))
+        frac = min(1.0, max(0.0, (float(step_val) - spec["start"]) / (spec["end"] - spec["start"])))
         value = float(spec["initial"]) + frac * (float(spec["final"]) - float(spec["initial"]))
         self.target_entropy = value
         if self._target_entropy_tensor is not None:
             self._target_entropy_tensor.fill_(value)
-        if log and (step in (0, spec["start"], spec["end"]) or step % 5000 == 0):
-            suffix = f" step={step}" if self.actor_update_every > 1 else ""
+        if log and should_log:
+            suffix = (
+                f" wc_step={step_val:.1f}"
+                if self._wall_clock_progress is not None
+                else (f" step={step_val}" if self.actor_update_every > 1 else "")
+            )
             print(
                 f"[EntropyAnneal] actor_updates={actor_updates} target_entropy={value:.6g}{suffix}",
                 flush=True,
@@ -1380,10 +1506,11 @@ class SonicFlashSACLearner(FlashSACLearner):
             return self._actor_lr_schedule_fn
         return self._lr_schedule_fn
 
-    def _lr_for_scheduler_step(self, scheduler: Any, step: int) -> float:
+    def _lr_for_scheduler_step(self, scheduler: Any, step: int | float) -> float:
         if scheduler is self.temperature_scheduler and getattr(self, "_temp_lr_explicit", False):
             return float(self._temp_lr_peak) * float(self._temp_lr_schedule_fn(step))
-        return float(self._lr_peak) * float(self._lr_fn_for_scheduler(scheduler)(step))
+        scale = float(getattr(self, "_critic_lr_scale", 1.0)) if scheduler is self.critic_scheduler else 1.0
+        return scale * float(self._lr_peak) * float(self._lr_fn_for_scheduler(scheduler)(step))
 
     def _prepare_lr_specs_for_mode(
         self,
@@ -1417,7 +1544,9 @@ class SonicFlashSACLearner(FlashSACLearner):
             if zero:
                 tensor.zero_()
                 continue
-            lr = self._lr_for_scheduler_step(scheduler, scheduler.last_epoch + offset)
+            wc_step = self._wall_clock_step_for_scheduler(scheduler)
+            step: int | float = wc_step if wc_step is not None else (scheduler.last_epoch + offset)
+            lr = self._lr_for_scheduler_step(scheduler, step)
             tensor.fill_(float(lr))
 
     def _fill_update_cycle_lr_specs(self, *, zero: bool) -> None:
@@ -1858,6 +1987,12 @@ class SonicFlashSACLearner(FlashSACLearner):
         if not self._capture_update_cycle:
             if not bool(skipped_t.detach().item()):
                 cast(Any, self.actor).normalize_parameters()
+            return
+        from .fast_learner_ops import SonicRowRenormalizer
+
+        normalize = getattr(self.actor, "normalize_parameters", None)
+        if isinstance(normalize, SonicRowRenormalizer) and normalize.supports_skip_flag:
+            normalize(skip_flag=skipped_t)
             return
         saved = [p.detach().clone() for p in self.actor.parameters()]
         cast(Any, self.actor).normalize_parameters()

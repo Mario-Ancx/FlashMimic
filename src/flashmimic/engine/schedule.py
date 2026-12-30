@@ -2,7 +2,7 @@
 
 Single source of truth for progress-driven curricula on a declared clock
 (``"wall_clock"`` or ``"updates"`` — never silently mixed):
-- Motion sampling (``standard`` / ``fast_decay`` / ``hard_tail`` prototype + critical rewind, and
+- Motion sampling (``standard`` / ``fast_decay`` / ``hard_tail`` / ``fast_10m`` prototype + critical rewind, and
   piecewise-linear terrain mixture knots).
 - Control-delay domain randomization ramp.
 - Late-window second-order action smoothness ``acc_weight`` (shape ``(1,)``).
@@ -25,7 +25,9 @@ SwaClock = Literal["wall_clock", "updates", "none"]
 
 _VALID_PROGRESS_CLOCKS = frozenset({"wall_clock", "updates"})
 _VALID_SWA_CLOCKS = frozenset({"wall_clock", "updates", "none"})
-_VALID_SAMPLER_MODES = frozenset({"standard", "fast_decay", "hard_tail"})
+_VALID_SAMPLER_MODES = frozenset(
+    {"standard", "fast_decay", "hard_tail", "fast_10m", "fast_10m_v2", "sprint_air_10m"}
+)
 
 
 def _is_real(value: Any) -> bool:
@@ -91,6 +93,36 @@ def eval_sampler_probs(mode: str, progress: float) -> tuple[float, float]:
     if mode not in _VALID_SAMPLER_MODES:
         raise ValueError(f"unsupported sampler schedule mode: {mode!r}")
     f = min(1.0, max(0.0, _req_finite("progress", progress)))
+    if mode == "sprint_air_10m":
+        if f <= 0.01:
+            return 1.0, 0.0
+        if f <= 0.05:
+            t = (f - 0.01) / 0.04
+            return 1.0 - t, 0.20 * t
+        if f <= 0.14:
+            t = (f - 0.05) / 0.09
+            return 0.0, 0.20 + 0.22 * t
+        if f <= 0.72:
+            return 0.0, 0.42 - 0.24 * (f - 0.14) / 0.58
+        return 0.0, 0.18
+    if mode == "fast_10m_v2":
+        if f <= 0.02:
+            return 1.0, 0.0
+        if f <= 0.08:
+            t = (f - 0.02) / 0.06
+            return 1.0 - t, 0.45 * t
+        if f < 0.72:
+            return 0.0, 0.45 - 0.25 * (f - 0.08) / 0.64
+        return 0.0, 0.20
+    if mode == "fast_10m":
+        if f <= 0.03:
+            return 1.0, 0.0
+        if f <= 0.15:
+            t = (f - 0.03) / 0.12
+            return 1.0 - t, 0.40 * t
+        if f < 0.72:
+            return 0.0, 0.40 - 0.22 * (f - 0.15) / 0.57
+        return 0.0, 0.18
     if mode == "hard_tail":
         if f <= 0.06:
             return 1.0, 0.0
@@ -211,6 +243,7 @@ class TrainingScheduleConfig:
     """Serializable, fail-closed curriculum and clock specification for FlashMimic."""
 
     progress_clock: ProgressClock = "updates"
+    wall_clock_schedules: bool = False
     horizon_seconds: float | None = None
     total_updates: int | None = None
     actor_update_every: int = 1
@@ -265,6 +298,12 @@ class TrainingScheduleConfig:
                     raise ValueError(f"horizon_seconds must be > 0 when provided, got {hz!r}")
                 object.__setattr__(self, "horizon_seconds", hz)
 
+        _req_strict_bool("wall_clock_schedules", self.wall_clock_schedules)
+        if self.wall_clock_schedules:
+            if self.progress_clock != "wall_clock":
+                raise ValueError("wall_clock_schedules=True requires progress_clock='wall_clock'")
+            if self.total_updates is None:
+                raise ValueError("wall_clock_schedules=True requires total_updates / schedule_steps")
         object.__setattr__(self, "actor_update_every", _req_pos_int("actor_update_every", self.actor_update_every))
         if self.num_envs is not None:
             object.__setattr__(self, "num_envs", _req_pos_int("num_envs", self.num_envs))
@@ -546,8 +585,13 @@ class TrainingScheduleConfig:
             else:
                 swa_clock = "none"
 
+        wall_clock_schedules = _req_strict_bool(
+            "wall_clock_schedules",
+            sched.get("wall_clock_schedules", fm.get("wall_clock_schedules", False)),
+        )
         return cls(
             progress_clock=declared_clock,
+            wall_clock_schedules=wall_clock_schedules,
             horizon_seconds=horizon_s,
             total_updates=total_updates,
             actor_update_every=actor_update_every,
@@ -684,7 +728,7 @@ class CurriculumScheduler:
         step = int(actor_updates) * self.config.actor_update_every
         return min(1.0, max(0.0, (step - s0) / float(s1 - s0)))
 
-    def per_alpha_at(self, step: int) -> float | None:
+    def per_alpha_at(self, step: int | float) -> float | None:
         """Exact match to ``C51PrioritizedSampler.alpha_for_iteration``."""
         if self.config.per_alpha_end is None:
             return None
@@ -695,7 +739,7 @@ class CurriculumScheduler:
         frac = min(1.0, max(0.0, float(step) / float(steps)))
         return float(a0 + frac * (a1 - a0))
 
-    def per_beta_at(self, step: int) -> float | None:
+    def per_beta_at(self, step: int | float) -> float | None:
         """Exact match to ``C51PrioritizedSampler.beta_for_iteration`` (steps<=0 -> beta_start)."""
         if self.config.per_beta_start is None:
             return None
@@ -707,17 +751,32 @@ class CurriculumScheduler:
         frac = min(1.0, max(0.0, float(step) / float(steps)))
         return float(b0 + frac * (b1 - b0))
 
+    def _effective_schedule_step(self, progress: float, step: int | float | None) -> float:
+        if self.config.wall_clock_schedules:
+            assert self.config.total_updates is not None
+            return float(progress) * float(self.config.total_updates)
+        return float(self.total_critic_updates if step is None else step)
+
     def evaluate(
         self,
         progress: float,
         *,
-        step: int | None = None,
+        step: int | float | None = None,
         actor_updates: int | None = None,
     ) -> CurriculumState:
         f = min(1.0, max(0.0, _req_finite("progress", progress)))
         sp = self.sampler_probs_at(f)
-        eff_step = self.total_critic_updates if step is None else int(step)
-        eff_act = self.total_actor_updates if actor_updates is None else int(actor_updates)
+        eff_step = self._effective_schedule_step(f, step)
+        if self.config.wall_clock_schedules:
+            s0, s1 = self.config.entropy_anneal_start_step, self.config.entropy_anneal_end_step
+            ent_step_prog = (
+                None
+                if (s0 is None or s1 is None)
+                else min(1.0, max(0.0, (eff_step - float(s0)) / float(s1 - s0)))
+            )
+        else:
+            eff_act = self.total_actor_updates if actor_updates is None else int(actor_updates)
+            ent_step_prog = self.entropy_progress_for_actor_updates(eff_act)
         return CurriculumState(
             progress=f,
             acc_weight=self.acc_weight_at(f),
@@ -726,7 +785,7 @@ class CurriculumScheduler:
             sampler_p_crit=None if sp is None else sp[1],
             terrain_prob=self.terrain_prob_at(f),
             entropy_progress_planned=self.entropy_progress_at(f),
-            entropy_progress_step=self.entropy_progress_for_actor_updates(eff_act),
+            entropy_progress_step=ent_step_prog,
             per_alpha=self.per_alpha_at(eff_step),
             per_beta=self.per_beta_at(eff_step),
         )
@@ -838,10 +897,18 @@ class CurriculumScheduler:
                 val = _read_finite("learner._target_entropy_tensor", ent_t)
                 obs["target_entropy"] = val
                 if isinstance(ent_spec, Mapping) and "initial" in ent_spec:
-                    act_sched = getattr(learner, "actor_scheduler", None)
-                    last_ep = int(getattr(act_sched, "last_epoch", self.total_actor_updates))
-                    consumed_act = max(0, last_ep - 1) if (entropy_phase == "post_step" and last_ep > 0) else last_ep
-                    ep = self.entropy_progress_for_actor_updates(consumed_act)
+                    if self.config.wall_clock_schedules:
+                        ep = st.entropy_progress_step
+                        last_ep, consumed_act = -1, -1
+                    else:
+                        act_sched = getattr(learner, "actor_scheduler", None)
+                        last_ep = int(getattr(act_sched, "last_epoch", self.total_actor_updates))
+                        consumed_act = (
+                            max(0, last_ep - 1)
+                            if (entropy_phase == "post_step" and last_ep > 0)
+                            else last_ep
+                        )
+                        ep = self.entropy_progress_for_actor_updates(consumed_act)
                     if ep is not None:
                         expected_ent = float(ent_spec["initial"]) + ep * (
                             float(ent_spec["final"]) - float(ent_spec["initial"])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import types
 from typing import Any, cast
 
@@ -346,6 +347,69 @@ def _l2_normalize(x: torch.Tensor, eps: float) -> torch.Tensor:
     return (x.float() * inv_norm).to(x.dtype)
 
 
+def _swap_halves(x: torch.Tensor) -> torch.Tensor:
+    left, right = x.chunk(2, dim=-1)
+    return torch.cat((right, left), dim=-1)
+
+
+class PairedEquivInputLinear(UnitLinear):
+    """Map a signed permutation to a channel swap, storing only the first half of the rows."""
+
+    def __init__(self, perm: torch.Tensor, sign: torch.Tensor, width: int):
+        super().__init__(perm.numel(), width // 2)
+        self.register_buffer("perm", perm, persistent=False)
+        self.register_buffer("sign", sign, persistent=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        weight = self.w.weight
+        mirrored = weight.index_select(-1, self.perm) * self.sign
+        return F.linear(x, torch.cat((weight, mirrored), dim=0))
+
+
+class PairedEquivUnitLinear(UnitLinear):
+    """A block matrix [[A, B], [B, A]] with unit-row projection on [A, B]."""
+
+    def __init__(self, input_dim: int, output_dim: int):
+        super().__init__(input_dim, output_dim // 2)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        weight = self.w.weight
+        if (
+            not torch.onnx.is_in_onnx_export()
+            and weight.shape[1] % 2 == 0
+            and os.environ.get("FLASHMIMIC_PAIRED_HADAMARD", "1") != "0"
+        ):
+            # Exact algebraic identity: [[A, B], [B, A]] [u; v] =
+            # 0.5 * [(A+B)(u+v) + (A-B)(u-v); (A+B)(u+v) - (A-B)(u-v)].
+            # Halves paired_1x trunk GEMM FLOPs (4x less than stock 2x) with identical math.
+            h = weight.shape[1] // 2
+            orig_shape = x.shape[:-1]
+            x2 = x.reshape(-1, x.shape[-1])
+            a, b = weight[:, :h], weight[:, h:]
+            u, v = x2[:, :h], x2[:, h:]
+            w_sd = torch.stack((a + b, a - b), dim=0)
+            x_sd = torch.stack((u + v, u - v), dim=0)
+            y_sd = torch.bmm(x_sd, w_sd.transpose(1, 2))
+            y0, y1 = y_sd[0], y_sd[1]
+            out = torch.cat((0.5 * (y0 + y1), 0.5 * (y0 - y1)), dim=-1)
+            return out.reshape(*orig_shape, out.shape[-1])
+        return F.linear(x, torch.cat((weight, _swap_halves(weight)), dim=0))
+
+
+class PairedEquivRMSNorm(UnitRMSNorm):
+    """Normalize over both halves with a shared, unit-RMS scale vector."""
+
+    def __init__(self, width: int):
+        super().__init__(width // 2)
+
+    def expanded_weight(self) -> torch.Tensor:
+        return torch.cat((self.weight, self.weight))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        rms = torch.sqrt(torch.mean(x * x, dim=-1, keepdim=True) + self.eps)
+        return (x / rms) * self.expanded_weight()
+
+
 class PreRMSNormResBlock(nn.Module):
     """Simba-style equal-width Pre-RMSNorm residual block (zero BatchNorm).
 
@@ -362,6 +426,7 @@ class PreRMSNormResBlock(nn.Module):
         hyperspherical_norm: bool = False,
         hs_eps: float = 1e-6,
         hs_lerp_init: float | None = None,
+        paired: bool = False,
     ):
         super().__init__()
         if not isinstance(hyperspherical_norm, bool):
@@ -377,7 +442,12 @@ class PreRMSNormResBlock(nn.Module):
             raise ValueError(f"hs_eps must be a positive finite float, got {hs_eps!r}")
         self.hyperspherical_norm = bool(hyperspherical_norm)
         self.hs_eps = float(hs_eps)
-        self.norm = UnitRMSNorm(width)
+        self.paired = paired
+        self.norm = PairedEquivRMSNorm(width) if paired else UnitRMSNorm(width)
+        linear = UnitLinear if hyperspherical_norm else nn.Linear
+        if paired:
+            linear = PairedEquivUnitLinear
+        lerp_init = float(alpha_init)
         if self.hyperspherical_norm:
             lerp_init = float(alpha_init if hs_lerp_init is None else hs_lerp_init)
             if (
@@ -388,20 +458,17 @@ class PreRMSNormResBlock(nn.Module):
                 raise ValueError(
                     f"hs_lerp_init must be finite and in (0, 1], got {hs_lerp_init!r}"
                 )
-            self.fc1: nn.Module = UnitLinear(width, width)
-            self.fc2: nn.Module = UnitLinear(width, width)
-            self.alpha = nn.Parameter(torch.full((width,), lerp_init))
-        else:
-            self.fc1 = nn.Linear(width, width)
-            self.fc2 = nn.Linear(width, width)
-            self.alpha = nn.Parameter(torch.full((width,), float(alpha_init)))
+        self.fc1 = linear(width, width)
+        self.fc2 = linear(width, width)
+        self.alpha = nn.Parameter(torch.full((width // 2 if paired else width,), lerp_init))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h = self.fc2(F.silu(self.fc1(self.norm(x))))
+        alpha = torch.cat((self.alpha, self.alpha)) if self.paired else self.alpha
         if not self.hyperspherical_norm:
-            return x + self.alpha * h
+            return x + alpha * h
         h_norm = _l2_normalize(h, self.hs_eps)
-        alpha = self.alpha.clamp(0.0, 1.0)
+        alpha = alpha.clamp(0.0, 1.0)
         return _l2_normalize(x + alpha * (h_norm - x), self.hs_eps)
 
 
@@ -440,15 +507,23 @@ class ResRMSSuperMimicActor(FlashSACActor):
         height_gate_init: float = 0.0,
         exact_reflection_equivariance: bool = False,
         equivariance_robot_name: str | None = None,
+        equivariant_mode: str = "output_avg",
     ):
         if not isinstance(exact_reflection_equivariance, bool):
             raise ValueError(
                 f"exact_reflection_equivariance must be a bool, got {exact_reflection_equivariance!r}"
             )
+        if equivariant_mode not in ("output_avg", "paired_1x"):
+            raise ValueError(f"Unsupported equivariant_mode={equivariant_mode!r}")
+        paired = exact_reflection_equivariance and equivariant_mode == "paired_1x"
+        if paired and int(hidden_dim) % 2:
+            raise ValueError("paired_1x requires an even hidden_dim")
         if isinstance(height_scan_dim, bool) or not isinstance(height_scan_dim, int) or height_scan_dim < 0:
             raise ValueError(f"height_scan_dim must be a non-negative int, got {height_scan_dim!r}")
         if isinstance(height_hidden_dim, bool) or not isinstance(height_hidden_dim, int) or height_hidden_dim <= 0:
             raise ValueError(f"height_hidden_dim must be a positive int, got {height_hidden_dim!r}")
+        if paired and height_scan_dim and height_hidden_dim % 2:
+            raise ValueError("paired_1x requires an even height_hidden_dim for terrain")
         if (
             isinstance(height_gate_init, bool)
             or not isinstance(height_gate_init, (int, float))
@@ -541,6 +616,8 @@ class ResRMSSuperMimicActor(FlashSACActor):
         self.hs_eps = float(hs_eps)
         self.hs_lerp_init = float(hs_lerp_init)
         self.exact_reflection_equivariance = bool(exact_reflection_equivariance)
+        self.equivariant_mode = equivariant_mode
+        self._paired = paired
         self.equivariance_robot_name = equivariance_robot_name
         if self.exact_reflection_equivariance:
             obs_p, obs_s, act_p, act_s = build_actor_reflection_tables(
@@ -558,30 +635,37 @@ class ResRMSSuperMimicActor(FlashSACActor):
             self.register_buffer("_eq_obs_sign", None, persistent=False)
             self.register_buffer("_eq_act_perm", None, persistent=False)
             self.register_buffer("_eq_act_sign", None, persistent=False)
-        in_width = self.proprio_dim if self.height_scan_dim > 0 else int(input_dim)
-        if self.hyperspherical_norm:
-            self.in_proj: nn.Module = UnitLinear(in_width, self.hidden_dim)
+        norm = PairedEquivRMSNorm if paired else UnitRMSNorm
+        linear = UnitLinear if self.hyperspherical_norm else nn.Linear
+        if paired:
+            self.in_proj = PairedEquivInputLinear(
+                self._eq_obs_perm[:proprio_dim], self._eq_obs_sign[:proprio_dim], self.hidden_dim
+            )
         else:
-            self.in_proj = nn.Linear(in_width, self.hidden_dim)
+            self.in_proj = linear(proprio_dim, self.hidden_dim)
         if self.height_scan_dim > 0:
             # Opt-in zero-initialized height residual gate: preserves exact flat-ground
             # representation at init while opening smoothly during terrain co-training.
-            if self.hyperspherical_norm:
-                self.height_in: nn.Module | None = UnitLinear(self.height_scan_dim, self.height_hidden_dim)
-                self.height_proj: nn.Module | None = UnitLinear(self.height_hidden_dim, self.hidden_dim)
+            if paired:
+                self.height_in = PairedEquivInputLinear(
+                    self._eq_obs_perm[proprio_dim:] - proprio_dim,
+                    self._eq_obs_sign[proprio_dim:],
+                    self.height_hidden_dim,
+                )
+                self.height_proj = PairedEquivUnitLinear(self.height_hidden_dim, self.hidden_dim)
             else:
-                self.height_in = nn.Linear(self.height_scan_dim, self.height_hidden_dim)
-                self.height_proj = nn.Linear(self.height_hidden_dim, self.hidden_dim)
-            self.height_norm: nn.Module | None = UnitRMSNorm(self.height_hidden_dim)
+                self.height_in = linear(self.height_scan_dim, self.height_hidden_dim)
+                self.height_proj = linear(self.height_hidden_dim, self.hidden_dim)
+            self.height_norm = norm(self.height_hidden_dim)
             self.height_gate: nn.Parameter | None = nn.Parameter(
-                torch.full((self.hidden_dim,), self.height_gate_init)
+                torch.full((self.hidden_dim // 2 if paired else self.hidden_dim,), self.height_gate_init)
             )
         else:
             self.height_in = None
             self.height_norm = None
             self.height_proj = None
             self.height_gate = None
-        self.in_norm = UnitRMSNorm(self.hidden_dim)
+        self.in_norm = norm(self.hidden_dim)
         self.encoder = nn.ModuleList(
             [
                 PreRMSNormResBlock(
@@ -590,11 +674,12 @@ class ResRMSSuperMimicActor(FlashSACActor):
                     hyperspherical_norm=self.hyperspherical_norm,
                     hs_eps=self.hs_eps,
                     hs_lerp_init=self.hs_lerp_init if self.hyperspherical_norm else None,
+                    paired=paired,
                 )
                 for _ in range(self.num_blocks)
             ]
         )
-        self.post_norm = UnitRMSNorm(self.hidden_dim)
+        self.post_norm = norm(self.hidden_dim)
         self.predictor = NormalTanhPolicy(hidden_dim=self.hidden_dim, action_dim=action_dim)
         self.mean_init_scale = float(mean_init_scale)
         self.mean_unit_ball_clamp = bool(mean_unit_ball_clamp)
@@ -627,7 +712,10 @@ class ResRMSSuperMimicActor(FlashSACActor):
             h_terr = self.height_proj(
                 F.silu(self.height_norm(self.height_in(observations[:, self.proprio_dim :])))
             )
-            h = F.silu(self.in_norm(h_main + self.height_gate * h_terr))
+            gate = self.height_gate
+            if self._paired:
+                gate = torch.cat((gate, gate))
+            h = F.silu(self.in_norm(h_main + gate * h_terr))
         else:
             h = F.silu(self.in_norm(self.in_proj(observations)))
         if self.hyperspherical_norm:
@@ -662,19 +750,74 @@ class ResRMSSuperMimicActor(FlashSACActor):
             raise RuntimeError("Reflection action tables not initialized")
         return actions.index_select(-1, self._eq_act_perm) * self._eq_act_sign.to(actions.dtype)
 
+    def _orient_observations(
+        self, observations: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Select one consistent orientation per reflection orbit, retaining the pivot sign."""
+        # Swapping columns changes GEMM reduction order. Even FP32 roundoff can exceed
+        # 1e-5 after exp(log_std). Use the largest antisymmetric component as a pivot
+        # so reflected inputs take the same numerical path, including under autocast.
+        reflected = self._mirror_obs(observations)
+        delta = observations - reflected
+        pivot = delta.gather(-1, delta.abs().argmax(dim=-1, keepdim=True))
+        return torch.where(pivot < 0, reflected, observations), pivot
+
+    def _paired_head(
+        self, encoded: torch.Tensor, std_rows: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Project policy weights onto equivariant maps before each single-batch GEMM."""
+        pred = self.predictor
+        perm = self._eq_act_perm
+        sign = self._eq_act_sign
+        w = pred.mean_w.w.weight
+        mirrored = _swap_halves(w.index_select(0, perm)) * sign[:, None]
+        bias = 0.5 * (pred.mean_bias + pred.mean_bias.index_select(0, perm) * sign)
+        mean = F.linear(encoded, 0.5 * (w + mirrored), bias)
+
+        # Scales are unsigned, and only current observations need them during updates.
+        w = pred.std_w.w.weight
+        mirrored = _swap_halves(w.index_select(0, perm))
+        bias = 0.5 * (pred.std_bias + pred.std_bias.index_select(0, perm))
+        raw = F.linear(encoded[:std_rows], 0.5 * (w + mirrored), bias)
+        log_std = pred.log_std_min + (pred.log_std_max - pred.log_std_min) * 0.5 * (
+            1.0 + torch.tanh(raw)
+        )
+        return mean, log_std
+
+    def _paired_mean_and_log_std(
+        self, observations: torch.Tensor, training: bool, std_rows: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        oriented, pivot = self._orient_observations(observations)
+        mean, log_std = self._paired_head(self._encode(oriented, training=training), std_rows)
+        # At reflection-fixed inputs there is no orientation. Project out roundoff
+        # in those rows without evaluating a second policy.
+        flip = pivot < 0
+        fixed = pivot == 0
+        mean_m = self._mirror_act(mean)
+        log_std_m = log_std.index_select(-1, self._eq_act_perm)
+        mean = torch.where(flip, mean_m, torch.where(fixed, 0.5 * (mean + mean_m), mean))
+        log_std = torch.where(
+            flip[:std_rows], log_std_m,
+            torch.where(fixed[:std_rows], 0.5 * (log_std + log_std_m), log_std),
+        )
+        return mean, log_std
+
     def get_mean_and_std(
         self, observations: torch.Tensor, training: bool
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compute latent Gaussian ``(mean, std)`` before the ``tanh`` action squash.
 
-        When ``exact_reflection_equivariance=True``, applies exact pre-tanh latent-Gaussian
-        equivariant projection:
+        With exact reflection enabled, ``paired_1x`` ties weights throughout the network.
+        The default ``output_avg`` projects the pre-tanh latent Gaussian:
             ``mu_eq(s) = 0.5 * (mu(s) + S_a mu(S_o s))``
             ``log_std_eq(s) = 0.5 * (log_std(s) + |S_a| log_std(S_o s))``
         guaranteeing exact reflection equivariance for both stochastic and deterministic outputs.
         """
         if not self.exact_reflection_equivariance:
             return super().get_mean_and_std(observations, training=training)
+        if self._paired:
+            mean, log_std = self._paired_mean_and_log_std(observations, training, observations.shape[0])
+            return mean, torch.exp(log_std)
         if self._eq_act_perm is None:
             raise RuntimeError("Reflection action permutation table not initialized")
         obs_pair = torch.cat((observations, self._mirror_obs(observations)), dim=0)
@@ -747,7 +890,10 @@ class ResRMSSuperMimicActor(FlashSACActor):
         else:
             base_all = torch.cat((obs, next_obs), dim=0)
         pred = self.predictor
-        if self.exact_reflection_equivariance:
+        if self._paired:
+            mean_all, log_std_t = self._paired_mean_and_log_std(base_all, training=True, std_rows=half)
+            mean_t = mean_all[:half]
+        elif self.exact_reflection_equivariance:
             if self._eq_act_perm is None:
                 raise RuntimeError("Reflection action permutation table not initialized")
             obs_all = torch.cat((base_all, self._mirror_obs(base_all)), dim=0)
@@ -833,6 +979,7 @@ def build_resrms_actor(
     height_gate_init=0.0,
     exact_reflection_equivariance=False,
     equivariance_robot_name=None,
+    equivariant_mode: str = "output_avg",
 ):
     return ResRMSSuperMimicActor(
         input_dim=obs_dim,
@@ -857,6 +1004,7 @@ def build_resrms_actor(
         height_gate_init=float(height_gate_init),
         exact_reflection_equivariance=bool(exact_reflection_equivariance),
         equivariance_robot_name=equivariance_robot_name,
+        equivariant_mode=equivariant_mode,
     )
 
 

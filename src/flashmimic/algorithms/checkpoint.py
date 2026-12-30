@@ -44,6 +44,7 @@ _STRUCTURAL_ACTOR_KEYS: tuple[str, ...] = (
     "hyperspherical_norm",
     "height_scan_dim",
     "exact_reflection_equivariance",
+    "equivariant_mode",
 )
 
 

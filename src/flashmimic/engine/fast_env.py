@@ -1,5 +1,7 @@
 """Fused non-physics environment kernels (contacts, health, dual-channel EE rewards, 2D obs/critic)."""
 
+from typing import Any
+
 import torch
 import warp as wp
 from mujoco_warp._src.support import contact_force_fn
@@ -113,9 +115,66 @@ def check_health_substep(
         wp.atomic_add(health, 1, 1)
 
 
+@wp.struct
+class RefWindow:
+    frames: wp.array3d(dtype=float)
+    base: IntVector
+
+
+# Warp specializes each consumer at compile time. The uncached overload still
+# takes a plain 2-D table and has no cache lookup, branch or extra kernel input.
+@wp.func
+def ref_view(table: F, i: int):
+    return table, int(0)
+
+
+@wp.func
+def ref_view(table: RefWindow, i: int):  # noqa: F811
+    return table.frames[i], table.base[i]
+
+
+@wp.func_native("""
+#ifdef __CUDA_ARCH__
+    __syncwarp();
+    return lane == 0;
+#else
+    return lane == 31;
+#endif
+""")
+def _publish_window(lane: int) -> bool:
+    """All lanes must see the old tags before publishing. CPU lanes run serially."""
+    ...
+
+
+@wp.kernel
+def refresh_gpu_ref_window(
+    ref_uva: F, ends: IntVector, clip_starts: IntVector, clip: IntVector,
+    reward_frame: IntVector, frame: IntVector, history: int, max_future: int,
+    window: RefWindow, ref_win_clip: IntVector,
+):
+    """One warp per environment, including both sides of a training advance."""
+    i, lane = wp.tid()
+    c = clip[i]
+    last = ends[c] - 1
+    lo = wp.max(clip_starts[c], reward_frame[i] - history)
+    hi = wp.min(last, frame[i] + max_future)
+    base = window.base[i]
+    width = window.frames.shape[1]
+    if ref_win_clip[i] == c and base >= 0 and lo >= base and hi < base + width:
+        return
+
+    for slot in range(width):
+        src_f = wp.min(last, lo + slot)
+        for col in range(lane, ref_uva.shape[1], 32):
+            window.frames[i, slot, col] = ref_uva[src_f, col]
+    if _publish_window(lane):
+        window.base[i] = lo
+        ref_win_clip[i] = c
+
+
 @wp.kernel
 def build_obs_2d(
-    ref: F, ends: IntVector, clip: IntVector, frame: IntVector, order: IntVector,
+    table: Any, ends: IntVector, clip: IntVector, frame: IntVector, order: IntVector,
     q: F, v: F, defaults: F, action: F, obs: F, flags: wp.array2d(dtype=int),
     future_offsets: IntVector, obs_rng: IntVector, dof: int, training: int, initial: int, seed: int,
 ):
@@ -123,8 +182,9 @@ def build_obs_2d(
     if initial == 2 and flags[i, 0] == 0 and flags[i, 2] == 0:
         return
     reset = initial != 0 or (training == 1 and (flags[i, 0] == 1 or flags[i, 2] == 1))
-    f = frame[i]
-    last = ends[clip[i]] - 1
+    ref, base = ref_view(table, i)
+    f = frame[i] - base
+    last = ends[clip[i]] - 1 - base
     noise = float(wp.min(training, 1))
     state = wp.rand_init(seed ^ 0x51F15E, obs_rng[i] * 32 + lane)
     robot_q = quat(q, i, 3)
@@ -376,7 +436,7 @@ def _fused_rewards_core(
 
 @wp.kernel
 def fused_rewards_kernel(
-    ref: F, old_frame: IntVector, ids: IntVector, pos: wp.array3d(dtype=float),
+    table: Any, old_frame: IntVector, ids: IntVector, pos: wp.array3d(dtype=float),
     rot: wp.array3d(dtype=float), cv: wp.array3d(dtype=float), com: wp.array3d(dtype=float),
     q: F, v: F, ankle_before: F, peak: F, stats: F, score: F, limits: F,
     delta: wp.array3d(dtype=float), error_out: F, acc_weight: wp.array(dtype=float),
@@ -386,8 +446,9 @@ def fused_rewards_kernel(
 ):
     """fine_mode: 0=off, 1=dual, 2=dual_ee (distal-EE + balanced root/ori)."""
     i = wp.tid()
+    ref, base = ref_view(table, i)
     res = _fused_rewards_core(
-        i, old_frame[i], ref, ids, pos, rot, cv, com, q, v, ankle_before, peak, stats, score, limits,
+        i, old_frame[i] - base, ref, ids, pos, rot, cv, com, q, v, ankle_before, peak, stats, score, limits,
         delta, error_out, ground_z_5pt, ankle_ids, body_roles, dof, num_support, upright_z, head_off,
         fine_mode, use_terrain_gz,
     )
@@ -400,7 +461,7 @@ def fused_rewards_kernel(
 
 @wp.kernel
 def fused_rewards_gated_kernel(
-    ref: F, old_frame: IntVector, ids: IntVector, pos: wp.array3d(dtype=float),
+    table: Any, old_frame: IntVector, ids: IntVector, pos: wp.array3d(dtype=float),
     rot: wp.array3d(dtype=float), cv: wp.array3d(dtype=float), com: wp.array3d(dtype=float),
     q: F, v: F, ankle_before: F, peak: F, stats: F, score: F, limits: F,
     delta: wp.array3d(dtype=float), error_out: F, acc_weight: wp.array(dtype=float),
@@ -415,7 +476,8 @@ def fused_rewards_gated_kernel(
 ):
     """Single-launch fused rewards kernel with inlined reference-acceleration smoothness gate."""
     i = wp.tid()
-    f = old_frame[i]
+    ref, base = ref_view(table, i)
+    f = old_frame[i] - base
     res = _fused_rewards_core(
         i, f, ref, ids, pos, rot, cv, com, q, v, ankle_before, peak, stats, score, limits,
         delta, error_out, ground_z_5pt, ankle_ids, body_roles, dof, num_support, upright_z, head_off,
@@ -424,7 +486,7 @@ def fused_rewards_gated_kernel(
     w_gate = compute_ref_acc_gate_wp(
         ref, ends, clip, f, i, body_cols, root_vel_col, dof,
         gate_tau, gate_power, gate_w_min, gate_win_back, gate_win_fwd,
-        gate_inv_root_dv, gate_inv_joint_ddq,
+        gate_inv_root_dv, gate_inv_joint_ddq, base,
     )
     acc_gate_out[i] = w_gate
     r_reg = reg_scale * (score[i, 2] + acc_weight[0] * w_gate * score[i, 3]) - 10.0 * res[3]
@@ -436,7 +498,7 @@ def fused_rewards_gated_kernel(
 
 @wp.kernel
 def fused_critic_2d(
-    ref: F, frame: IntVector, ids: IntVector, contact_ids: IntVector, order: IntVector,
+    table: Any, frame: IntVector, ids: IntVector, contact_ids: IntVector, order: IntVector,
     q: F, v: F, pos: wp.array3d(dtype=float), rot: wp.array3d(dtype=float), defaults: F,
     act: F, peak: F, error_in: F, obs: F, critic: F, terminal_obs: F, terminal_critic: F,
     done: wp.array(dtype=wp.uint8), dof: int, num_support: int, mode: int,
@@ -448,7 +510,8 @@ def fused_critic_2d(
         return
     reset = mode != 1
     save = mode == 1 and is_done
-    f = frame[i]
+    ref, base = ref_view(table, i)
+    f = frame[i] - base
     root_p, root_q = vec(q, i, 0), quat(q, i, 3)
     inv_rq = wp.quat_inverse(root_q)
     goal_dim, obs_goal, obs_dim = 10 * (15 + 2 * dof), 120 + 31 * dof, 270 + 51 * dof
@@ -512,6 +575,16 @@ def fused_critic_2d(
         while c < obs_dim:
             terminal_obs[i, c] = obs[i, c]
             c += 32
+
+
+def reference_kernels(kernel):
+    return wp.overload(kernel, {"table": F}), wp.overload(kernel, {"table": RefWindow})
+
+
+build_obs_2d, build_obs_2d_cached = reference_kernels(build_obs_2d)
+fused_rewards_kernel, fused_rewards_cached = reference_kernels(fused_rewards_kernel)
+fused_rewards_gated_kernel, fused_rewards_gated_cached = reference_kernels(fused_rewards_gated_kernel)
+fused_critic_2d, fused_critic_2d_cached = reference_kernels(fused_critic_2d)
 
 
 class FusedContactHistory:

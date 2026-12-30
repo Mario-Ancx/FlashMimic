@@ -247,6 +247,8 @@ def gather_three_step_mirror_direct(
             f"Fused mirror table size mismatch: actor={ap.numel()}/{rb._obs_dim}, "
             f"critic={cp.numel()}/{rb._critic_dim}, action={actp.numel()}/{rb._action_dim}"
         )
+    if rb.compact_replay:
+        return gather_three_step_compact(rb, indices, target, pointer, mirror_mask, tables)
     pack_three_mirror_direct[(indices.numel(),)](
         storage, scalars_ptr, indices, mirror_mask,
         ap, asgn, cp, csgn, actp, actsgn,
@@ -259,4 +261,148 @@ def gather_three_step_mirror_direct(
         rb._obs_sl.start, rb._critic_sl.start, rb._act_sl.start,
         rb._rew_col, rb._done_col, rb._trunc_col, rb._nobs_sl.start, rb._ncritic_sl.start,
         has_scalars, 512, num_warps=8,
+    )
+
+
+@triton.jit
+def _store_terminal_columns(
+    dst, slots, src, DST_ROW: tl.constexpr, SRC_ROW: tl.constexpr, SRC_COL: tl.constexpr,
+    WIDTH: tl.constexpr, BLOCK: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    slot = tl.load(slots + row).to(tl.int64)
+    if slot >= 0:
+        for base in tl.static_range(0, WIDTH, BLOCK):
+            col = base + tl.arange(0, BLOCK)
+            values = tl.load(src + row * SRC_ROW + col * SRC_COL, col < WIDTH, other=0.0)
+            tl.store(dst + slot * DST_ROW + col, values, col < WIDTH)
+
+
+def store_terminal_columns(dst, slots, src):
+    """Sparse scatter for collectors using add_step instead of the fused writer."""
+    _store_terminal_columns[(slots.numel(),)](
+        dst, slots, src, dst.stride(0), src.stride(0), src.stride(1), src.shape[1], 512,
+        num_warps=4,
+    )
+
+
+@triton.jit
+def _compact_successor(storage, terminal, slots, idx, CAP: tl.constexpr, ENVS: tl.constexpr,
+                       SW: tl.constexpr, ACT: tl.constexpr):
+    slot = tl.load(slots + idx).to(tl.int64)
+    return tl.where(slot >= 0, terminal + slot * (SW - ACT), storage + ((idx + ENVS) % CAP) * SW)
+
+
+@triton.jit
+def pack_three_mirror_direct_compact(
+    storage, terminal, slots, critic_cols, scalars, indices, mirror_mask,
+    actor_perm, actor_sign, critic_perm, critic_sign, action_perm, action_sign,
+    out_obs, out_nobs, out_critic, out_ncritic, out_act,
+    out_rew, out_done, out_trunc,
+    out_nstep_rew, out_nstep_act, out_nstep_done, out_nstep_trunc,
+    out_nstep_nobs, out_nstep_ncritic, out_nstep_mid, frontier,
+    CAP: tl.constexpr, ENVS: tl.constexpr, SW: tl.constexpr,
+    OBS: tl.constexpr, CRITIC: tl.constexpr, ACT: tl.constexpr,
+    DIRECT: tl.constexpr, PW: tl.constexpr, NW: tl.constexpr, BLOCK: tl.constexpr,
+):
+    """Compact ring -> contiguous mirrored learner fields or strided raw batch views."""
+    row = tl.program_id(0).to(tl.int64)
+    start = tl.load(indices + row).to(tl.int64)
+    s1, s2 = (start + ENVS) % CAP, (start + 2 * ENVS) % CAP
+    distance = (frontier.to(tl.int64) - start + CAP) % CAP
+    done0 = tl.load(scalars + start * 3 + 1)
+    active1 = (distance >= 2 * ENVS) & (done0 <= 0.5)
+    done1 = tl.load(scalars + s1 * 3 + 1, active1, other=0.0)
+    active2 = active1 & (distance >= 3 * ENVS) & (done1 <= 0.5)
+    tail = tl.where(active2, s2, tl.where(active1, s1, start))
+    first = storage + start * SW
+    following = _compact_successor(storage, terminal, slots, start, CAP, ENVS, SW, ACT)
+    last = _compact_successor(storage, terminal, slots, tail, CAP, ENVS, SW, ACT)
+
+    p = row * (1 if DIRECT else PW)
+    n = row * (1 if DIRECT else NW)
+    step = row * (3 if DIRECT else NW)
+    rew = tl.load(scalars + start * 3)
+    tl.store(out_rew + p, rew)
+    tl.store(out_done + p, done0)
+    tl.store(out_trunc + p, tl.load(scalars + start * 3 + 2))
+    tl.store(out_nstep_rew + step, rew)
+    tl.store(out_nstep_rew + step + 1, tl.load(scalars + s1 * 3, active1, other=0.0))
+    tl.store(out_nstep_rew + step + 2, tl.load(scalars + s2 * 3, active2, other=0.0))
+    tl.store(out_nstep_act + step, 1.0)
+    tl.store(out_nstep_act + step + 1, active1.to(tl.float32))
+    tl.store(out_nstep_act + step + 2, active2.to(tl.float32))
+    tl.store(out_nstep_done + n, tl.load(scalars + tail * 3 + 1))
+    tl.store(out_nstep_trunc + n, tl.load(scalars + tail * 3 + 2))
+
+    if DIRECT:
+        mirrored = tl.load(mirror_mask + row).to(tl.int1)
+    a = tl.arange(0, 64)
+    if DIRECT:
+        ap = tl.where(mirrored, tl.load(action_perm + a, a < ACT, other=0), a)
+        sign_a = tl.load(action_sign + a, (a < ACT) & mirrored, other=1.0)
+    else:
+        ap = a
+        sign_a = 1.0
+    action = tl.load(first + (SW - ACT) + ap, a < ACT, other=0.0).to(tl.float32)
+    tl.store(out_act + row * (ACT if DIRECT else PW) + a, action * sign_a, a < ACT)
+    offs = tl.arange(0, BLOCK)
+    for base in tl.static_range(0, OBS, BLOCK):
+        col = base + offs
+        m = col < OBS
+        if DIRECT:
+            src = tl.where(mirrored, tl.load(actor_perm + col, m, other=0), col)
+            sign = tl.load(actor_sign + col, m & mirrored, other=1.0)
+        else:
+            src = col
+            sign = 1.0
+        o = row * (OBS if DIRECT else PW) + col
+        no = row * (OBS if DIRECT else NW) + col
+        mid = row * (2 * OBS if DIRECT else NW) + col
+        tl.store(out_obs + o, tl.load(first + src, m, other=0.0).to(tl.float32) * sign, m)
+        tl.store(out_nobs + o, tl.load(following + src, m, other=0.0).to(tl.float32) * sign, m)
+        tl.store(out_nstep_nobs + no, tl.load(last + src, m, other=0.0).to(tl.float32) * sign, m)
+        v1 = tl.load(storage + s1 * SW + src, m & active1, other=0.0).to(tl.float32)
+        v2 = tl.load(storage + s2 * SW + src, m & active2, other=0.0).to(tl.float32)
+        tl.store(out_nstep_mid + mid, v1 * sign, m)
+        tl.store(out_nstep_mid + mid + OBS, v2 * sign, m)
+    for base in tl.static_range(0, CRITIC, BLOCK):
+        col = base + offs
+        m = col < CRITIC
+        if DIRECT:
+            perm = tl.where(mirrored, tl.load(critic_perm + col, m, other=0), col)
+            csign = tl.load(critic_sign + col, m & mirrored, other=1.0)
+        else:
+            perm = col
+            csign = 1.0
+        # Map the original critic coordinate *after* applying its own permutation.
+        csrc = tl.load(critic_cols + perm, m, other=0)
+        c = row * (CRITIC if DIRECT else PW) + col
+        nc = row * (CRITIC if DIRECT else NW) + col
+        tl.store(out_critic + c, tl.load(first + csrc, m, other=0.0).to(tl.float32) * csign, m)
+        tl.store(out_nstep_ncritic + nc, tl.load(last + csrc, m, other=0.0).to(tl.float32) * csign, m)
+        if not DIRECT:
+            # The public raw batch exposes this field. The direct n-step
+            # learner replaces it with nstep_next_critic before use.
+            tl.store(out_ncritic + c, tl.load(following + csrc, m, other=0.0).to(tl.float32), m)
+
+
+def gather_three_step_compact(rb, indices, target, pointer, mirror_mask=None, tables=None):
+    direct = mirror_mask is not None
+    if direct:
+        ap, asgn = tables["actor"]
+        cp, csgn = tables["critic"]
+        actp, actsgn = tables["action"]
+    else:
+        ap = asgn = cp = csgn = actp = actsgn = None
+    pack_three_mirror_direct_compact[(indices.numel(),)](
+        rb._gpu_storage, rb._term_storage, rb._term_slot, rb._critic_cols, rb._gpu_scalars,
+        indices, mirror_mask, ap, asgn, cp, csgn, actp, actsgn,
+        target["obs"], target["next_obs"], target["critic"], target["next_critic"], target["actions"],
+        target["rewards"], target["dones"], target["truncated"],
+        target["nstep_rewards"], target["nstep_active"], target["nstep_dones"], target["nstep_truncated"],
+        target["nstep_next_obs"], target.get("nstep_next_critic"), target["nstep_mid_obs"],
+        (pointer - 1) % rb.capacity, rb.capacity, rb.num_envs, rb._storage_width,
+        rb._obs_dim, rb._critic_dim, rb._action_dim, direct, rb._packed_width,
+        rb._nstep_cols["_width"].stop, 512, num_warps=8,
     )

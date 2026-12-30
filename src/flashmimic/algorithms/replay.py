@@ -120,6 +120,11 @@ class InProcessDeviceReplayBuffer:
     Supports FP16 mixed-precision ring storage (with authoritative FP32 scalars),
     age-biased sampling, prioritized replay (C51-PER), ``n_step=3`` 1-pass Triton
     gather (with startup bitwise parity verification), and fused direct mirroring.
+
+    Compact mode requires full, consecutive steps in stable environment order.
+    The newest block is successor-only. Pre-reset states of done rows live in a
+    bounded FIFO, and exhausting it latches a fatal replay error. G1 observations
+    and critic states must share the goal and action histories from fast_env.
     """
 
     def __init__(
@@ -144,11 +149,15 @@ class InProcessDeviceReplayBuffer:
         seed: int = 0,
         vec_reward_dim: int = 0,
         clamp_finite_rewards_in_replay: bool = False,
+        compact_replay: bool = False,
     ) -> None:
         if not isinstance(clamp_finite_rewards_in_replay, bool):
             raise TypeError(
                 f"clamp_finite_rewards_in_replay must be a bool, got {type(clamp_finite_rewards_in_replay).__name__}"
             )
+        if not isinstance(compact_replay, bool):
+            raise TypeError("compact_replay must be a bool")
+        self.compact_replay = compact_replay
         self.capacity = int(capacity)
         self.num_envs = int(num_envs)
         self._obs_dim = int(obs_dim)
@@ -177,7 +186,40 @@ class InProcessDeviceReplayBuffer:
         ):
             raise ValueError("n-step replay needs capacity = k * num_envs with k >= n_step")
 
-        self._storage_width = 2 * self._obs_dim + self._action_dim + 3 + 2 * self._critic_dim
+        if compact_replay and (
+            self.num_envs <= 0 or self.capacity % self.num_envs or self.capacity < 2 * self.num_envs
+        ):
+            raise ValueError("compact replay needs at least two whole environment steps")
+
+        # The learner-facing FP32 batch keeps the original UniLab layout.
+        self._packed_width = 2 * self._obs_dim + self._action_dim + 3 + 2 * self._critic_dim
+        self._storage_width = self._packed_width
+        self._dedup_g1 = compact_replay and (
+            self._obs_dim, self._critic_dim, self._action_dim
+        ) == (1749, 2043, 29)
+        self._critic_store_dim = self._critic_dim - (1020 if self._dedup_g1 else 0)
+        self._state_width = self._obs_dim + self._critic_store_dim
+        if compact_replay:
+            self._storage_width = self._state_width + self._action_dim
+            # Map original critic coordinates (including mirror permutations) to
+            # [observation | unique critic]. See fast_env.fused_critic_2d.
+            self._critic_cols = torch.arange(self._critic_dim, device=self._device) + self._obs_dim
+            if self._dedup_g1:
+                self._critic_cols[:730] = torch.arange(1019, 1749, device=self._device)
+                self._critic_cols[730:1505] -= 730
+                self._critic_cols[1505:1795] = torch.arange(610, 900, device=self._device)
+                self._critic_cols[1795:] -= 1020
+            # Scale terminal pool with ring capacity so high-env and high-difficulty
+            # curricula never exhaust the terminal FIFO.
+            self._term_capacity = max(4096, self.num_envs, self.capacity // 6)
+            self._term_storage = torch.empty(
+                (self._term_capacity, self._state_width), dtype=self._storage_dtype, device=self._device
+            )
+            self._term_slot = torch.full((self.capacity,), -1, dtype=torch.int32, device=self._device)
+            self._term_ptr = torch.zeros((), dtype=torch.int64, device=self._device)
+            self._term_live = torch.zeros_like(self._term_ptr)
+            self._term_overflow = torch.zeros((), dtype=torch.bool, device=self._device)
+
         c = 0
         self._obs_sl = slice(c, c + self._obs_dim)
         c += self._obs_dim
@@ -211,13 +253,14 @@ class InProcessDeviceReplayBuffer:
             dtype=self._storage_dtype,
             device=self._device,
         )
-        if self._storage_dtype != torch.float32:
+        if compact_replay or self._storage_dtype != torch.float32:
             self._gpu_scalars: torch.Tensor | None = torch.empty(
                 (self.capacity, 3), dtype=torch.float32, device=self._device
             )
         else:
             self._gpu_scalars = None
 
+        slot_count = 1 if compact_replay else 2
         if self._vec_reward_dim > 0:
             self._gpu_vec_rewards: torch.Tensor | None = torch.zeros(
                 (self.capacity, self._vec_reward_dim),
@@ -230,7 +273,7 @@ class InProcessDeviceReplayBuffer:
                     dtype=torch.float32,
                     device=self._device,
                 )
-                for _ in range(2)
+                for _ in range(slot_count)
             ]
             self._vec_step_offsets: torch.Tensor | None = (
                 torch.arange(self.n_step, device=self._device, dtype=torch.int64) * int(self.num_envs)
@@ -242,11 +285,11 @@ class InProcessDeviceReplayBuffer:
 
         self._gpu_packed: list[torch.Tensor] = [
             torch.zeros(
-                (self._sample_count, self._storage_width),
+                (self._sample_count, self._packed_width),
                 dtype=torch.float32,
                 device=self._device,
             )
-            for _ in range(2)
+            for _ in range(slot_count)
         ]
 
         self._triton_gather: Callable[..., None] | None = None
@@ -264,9 +307,13 @@ class InProcessDeviceReplayBuffer:
                     raise ValueError("Triton replay packing requires n_step=3")
                 if self._device.type != "cuda":
                     raise ValueError("Triton replay packing requires a CUDA device")
-                from .n_step_triton import gather_three_step_triton
+                from .n_step_triton import gather_three_step_compact, gather_three_step_triton
 
-                self._triton_gather = gather_three_step_triton
+                if not compact_replay:
+                    self._triton_gather = gather_three_step_triton
+                elif self._action_dim <= 64:
+                    self._triton_gather = gather_three_step_compact
+                self._direct_startup_verified = False
             self._nstep_cols = n_step_columns(
                 n_step=self.n_step,
                 obs_dim=self._obs_dim,
@@ -279,10 +326,10 @@ class InProcessDeviceReplayBuffer:
                     dtype=torch.float32,
                     device=self._device,
                 )
-                for _ in range(2)
+                for _ in range(slot_count)
             ]
 
-        need_scratch = self._triton_gather is None and (
+        need_scratch = not compact_replay and self._triton_gather is None and (
             self._gpu_scalars is not None or self.n_step > 1
         )
         if need_scratch:
@@ -319,7 +366,15 @@ class InProcessDeviceReplayBuffer:
             storage_dtype=self._storage_dtype,
         )
         self._ring_bytes = ring_bytes
-        self._scalar_bytes = scalar_bytes
+        self._scalar_bytes = self._gpu_scalars.nbytes if compact_replay else scalar_bytes
+        if compact_replay:
+            self._terminal_bytes = sum(
+                t.nbytes for t in (
+                    self._term_storage, self._term_slot, self._term_ptr,
+                    self._term_live, self._term_overflow,
+                )
+            )
+            self._critic_map_bytes = self._critic_cols.nbytes
         self._slot_cursor = 0
         self._c51_per: C51PrioritizedSampler | None = None
         if c51_per_cfg is not None and c51_per_cfg.enabled:
@@ -354,6 +409,8 @@ class InProcessDeviceReplayBuffer:
     def check_nonfinite(self, *, context: str = "") -> None:
         """Raise ``FloatingPointError`` if any replay write latched a non-finite input."""
         if int(self._nonfinite_flag.item()) != 0:
+            if self.compact_replay and self._term_overflow.item():
+                raise RuntimeError(f"Compact replay terminal pool exhausted ({self._term_capacity} rows)")
             fields = self.nonfinite_fields()
             suffix = f" ({context})" if context else ""
             raise FloatingPointError(
@@ -416,6 +473,13 @@ class InProcessDeviceReplayBuffer:
             "storage_width": int(self._storage_width),
             "in_process_direct": True,
         }
+        if self.compact_replay:
+            out.update(
+                compact_replay=True, critic_store_dim=self._critic_store_dim,
+                terminal_capacity=self._term_capacity, storage_terminal_bytes=self._terminal_bytes,
+                storage_critic_map_bytes=self._critic_map_bytes,
+            )
+            out["storage_bytes"] += self._terminal_bytes + self._critic_map_bytes
         if self._vec_reward_dim > 0:
             out["vec_reward_dim"] = int(self._vec_reward_dim)
             out["storage_vec_reward_bytes"] = vec_bytes
@@ -436,6 +500,79 @@ class InProcessDeviceReplayBuffer:
             raise KeyError(f"Replay field {field_name!r} is unavailable")
         return packed[:, field]
 
+    def _reserve_terminal_slots(self, obs, critic, dones):
+        """Assign consecutive side-pool slots in environment order, before the ring write."""
+        if obs.shape[0] != self.num_envs:
+            raise ValueError("compact replay requires one full num_envs block per write")
+        if self._dedup_g1 and self._ptr_int == 0:
+            # Compare raw bits once at startup, including on the fused collector path.
+            for src, dst in (
+                (obs[:, 1019:1749], critic[:, :730]),
+                (obs[:, 610:900], critic[:, 1505:1795]),
+            ):
+                if not torch.equal(src.contiguous().view(torch.uint8), dst.contiguous().view(torch.uint8)):
+                    # The fused writer checks for non-finite inputs and overflow
+                    # after this guard. Preserve its field-specific failure latch.
+                    dtype = torch.float32 if self._clamp_finite_rewards_in_replay else self._storage_dtype
+                    limit = torch.finfo(dtype).max
+                    if not ((src.abs() <= limit).all() & (dst.abs() <= limit).all()):
+                        continue
+                    raise ValueError("compact replay G1 critic does not match observation layout")
+
+        offset = self._ptr_int % self.capacity
+        slots = self._term_slot[offset : offset + self.num_envs]
+        terminal = dones.reshape(-1) > 0.5
+        prefix = terminal.cumsum(0, dtype=torch.int64)
+        # Ring evictions and terminal inserts are both FIFO. Once the number
+        # of live terminals exceeds capacity a retained row would be aliased.
+        self._term_live.add_(prefix[-1] - (slots >= 0).sum())
+        self._term_overflow.logical_or_(self._term_live > self._term_capacity)
+        self._nonfinite_flag.bitwise_or_(self._term_overflow.to(torch.int32))
+        if (self._device.type != "cuda" or self._trace_finite) and self._term_overflow.item():
+            self.check_nonfinite(context="compact terminal pool")
+        assigned = (self._term_ptr + prefix - 1) % self._term_capacity
+        slots.copy_(torch.where(terminal, assigned, -1))
+        self._term_ptr.add_(prefix[-1])
+        return slots
+
+    def _write_compact(self, obs, critic, actions, scalars, next_obs, next_critic, vec_rewards):
+        slots = self._reserve_terminal_slots(obs, critic, scalars[:, 1])
+        offset = self._ptr_int % self.capacity
+        rows = slice(offset, offset + self.num_envs)
+        dst = self._gpu_storage[rows]
+        dst[:, self._state_width:].copy_(actions)
+        self._gpu_scalars[rows].copy_(scalars)
+        if self._gpu_vec_rewards is not None:
+            self._gpu_vec_rewards[rows].copy_(vec_rewards)
+
+        # In the non-fused collector, copy the same contiguous spans from
+        # current and terminal states. Keep sparse CUDA writes free of nonzero()
+        # host synchronization when the Triton backend is enabled.
+        spans = [(obs, next_obs)]
+        if self._dedup_g1:
+            spans.extend([
+                (critic[:, 730:1505], next_critic[:, 730:1505]),
+                (critic[:, 1795:], next_critic[:, 1795:]),
+            ])
+        elif self._critic_dim:
+            spans.append((critic, next_critic))
+        if self._triton_gather is None:
+            idx = torch.nonzero(slots >= 0).flatten()
+            selected = slots[idx].long()
+        else:
+            from .n_step_triton import store_terminal_columns
+
+        col = 0
+        for current, following in spans:
+            end = col + current.shape[1]
+            dst[:, col:end].copy_(current)
+            terminal = self._term_storage[:, col:end]
+            if self._triton_gather is None:
+                terminal.index_copy_(0, selected, following.index_select(0, idx).to(self._storage_dtype))
+            else:
+                store_terminal_columns(terminal, slots, following)
+            col = end
+
     @torch.no_grad()
     def add_step(
         self,
@@ -453,7 +590,7 @@ class InProcessDeviceReplayBuffer:
         terminal_next_critic: torch.Tensor | None = None,
         vec_rewards: torch.Tensor | None = None,
     ) -> None:
-        """Write one full env step directly into the GPU ring with zero host sync."""
+        """Write one env step. Compact replay assumes consecutive states in stable env order."""
         count = int(obs.shape[0])
         if count <= 0:
             return
@@ -634,26 +771,31 @@ class InProcessDeviceReplayBuffer:
                     f"Invalid replay input at {start}: {dict(zip(fields, maxima, strict=True))}"
                 )
 
-        src_off = 0
-        for dst_off, length in _ring_spans(start, end, self.capacity):
-            dst = self._gpu_storage[dst_off : dst_off + length]
-            s_sl = slice(src_off, src_off + length)
-            dst[:, self._obs_sl].copy_(obs_store[s_sl])
-            dst[:, self._nobs_sl].copy_(nobs_store[s_sl])
-            dst[:, self._act_sl].copy_(act_store[s_sl])
-            if self._gpu_scalars is not None:
-                self._gpu_scalars[dst_off : dst_off + length].copy_(scalars_3[s_sl])
-            else:
-                dst[:, self._scalar_sl].copy_(scalars_3[s_sl])
-            if self._critic_dim > 0:
-                assert critic_store is not None and ncritic_store is not None
-                assert self._critic_sl is not None and self._ncritic_sl is not None
-                dst[:, self._critic_sl].copy_(critic_store[s_sl])
-                dst[:, self._ncritic_sl].copy_(ncritic_store[s_sl])
-            if self._gpu_vec_rewards is not None:
-                assert vr_store is not None
-                self._gpu_vec_rewards[dst_off : dst_off + length].copy_(vr_store[s_sl])
-            src_off += length
+        if self.compact_replay:
+            self._write_compact(
+                obs_store, critic_store, act_store, scalars_3, nobs_store, ncritic_store, vr_store
+            )
+        else:
+            src_off = 0
+            for dst_off, length in _ring_spans(start, end, self.capacity):
+                dst = self._gpu_storage[dst_off : dst_off + length]
+                s_sl = slice(src_off, src_off + length)
+                dst[:, self._obs_sl].copy_(obs_store[s_sl])
+                dst[:, self._nobs_sl].copy_(nobs_store[s_sl])
+                dst[:, self._act_sl].copy_(act_store[s_sl])
+                if self._gpu_scalars is not None:
+                    self._gpu_scalars[dst_off : dst_off + length].copy_(scalars_3[s_sl])
+                else:
+                    dst[:, self._scalar_sl].copy_(scalars_3[s_sl])
+                if self._critic_dim > 0:
+                    assert critic_store is not None and ncritic_store is not None
+                    assert self._critic_sl is not None and self._ncritic_sl is not None
+                    dst[:, self._critic_sl].copy_(critic_store[s_sl])
+                    dst[:, self._ncritic_sl].copy_(ncritic_store[s_sl])
+                if self._gpu_vec_rewards is not None:
+                    assert vr_store is not None
+                    self._gpu_vec_rewards[dst_off : dst_off + length].copy_(vr_store[s_sl])
+                src_off += length
 
         if self._c51_per is not None:
             self._c51_per.initialize_ring_spans(start, end)
@@ -663,9 +805,70 @@ class InProcessDeviceReplayBuffer:
         self.ptr[0] = self._ptr_int
         self.size[0] = self._size_int
 
+    def _compact_next(self, indices, cols=None):
+        """Read a successor state (or selected columns) from the ring or the pre-reset pool."""
+        slots = self._term_slot[indices].long()
+        successors = (indices + self.num_envs) % self.capacity
+        if cols is None:
+            normal = self._gpu_storage.index_select(0, successors)[:, :self._state_width]
+            terminal = self._term_storage.index_select(0, slots.clamp_min(0))
+        else:
+            normal = self._gpu_storage[successors[:, None], cols]
+            terminal = self._term_storage[slots.clamp_min(0)[:, None], cols]
+        return torch.where((slots >= 0)[:, None], terminal, normal)
+
+    def _compact_steps(self, indices, vis_ptr):
+        # The newest block is successor-only. Every active tail must have a
+        # committed successor, even when n_step runs up against the frontier.
+        distance = (vis_ptr - 1 - indices) % self.capacity
+        active = torch.ones_like(indices, dtype=torch.bool)
+        for k in range(self.n_step):
+            rows = (indices + k * self.num_envs) % self.capacity
+            scalars = self._gpu_scalars.index_select(0, rows)
+            yield rows, active, scalars
+            active = active & (scalars[:, 1] <= 0.5) & (distance >= (k + 2) * self.num_envs)
+
+    def _gather_compact(self, indices, batch, vis_ptr):
+        first = self._gpu_storage.index_select(0, indices)
+        following = self._compact_next(indices)
+        o = self._obs_dim
+        batch["obs"].copy_(first[:, :o])
+        batch["actions"].copy_(first[:, self._state_width:])
+        batch["next_obs"].copy_(following[:, :o])
+        if self._critic_dim:
+            batch["critic"].copy_(first.index_select(1, self._critic_cols))
+            batch["next_critic"].copy_(following.index_select(1, self._critic_cols))
+
+        tail = indices
+        for k, (rows, active, scalars) in enumerate(self._compact_steps(indices, vis_ptr)):
+            if k == 0:
+                for col, name in enumerate(("rewards", "dones", "truncated")):
+                    batch[name].copy_(scalars[:, col])
+                if self.n_step == 1:
+                    return
+            else:
+                mid = self._gpu_storage.index_select(0, rows)[:, :o]
+                batch["nstep_mid_obs"][:, (k - 1) * o:k * o].copy_(torch.where(active[:, None], mid, 0))
+                tail = torch.where(active, rows, tail)
+            batch["nstep_active"][:, k].copy_(active)
+            batch["nstep_rewards"][:, k].copy_(torch.where(active, scalars[:, 0], 0))
+
+        last = self._gpu_scalars.index_select(0, tail)
+        batch["nstep_dones"].copy_(last[:, 1])
+        batch["nstep_truncated"].copy_(last[:, 2])
+        following = self._compact_next(tail)
+        batch["nstep_next_obs"].copy_(following[:, :o])
+        if self._critic_dim:
+            batch["nstep_next_critic"].copy_(following.index_select(1, self._critic_cols))
+
     def _device_field_view(self, field_name: str) -> torch.Tensor:
         if self._gpu_scalars is not None and field_name in _SCALAR_INDEX:
             return self._gpu_scalars[:, _SCALAR_INDEX[field_name]]
+        if self.compact_replay:
+            if field_name == "actions":
+                return self._gpu_storage[:, self._state_width:]
+            if field_name != "obs":
+                raise KeyError(f"Compact field {field_name!r} requires read_committed_fields")
         return self.field_view(self._gpu_storage, field_name)
 
     @torch.no_grad()
@@ -675,13 +878,28 @@ class InProcessDeviceReplayBuffer:
         *,
         start_ptr: int,
     ) -> tuple[int, dict[str, torch.Tensor]]:
-        """Read committed ring rows from ``start_ptr`` to the current write pointer."""
+        """Read from ``start_ptr``. Compact reads of next states lag the writer by one step."""
         end_ptr = self._ptr_int
-        count = min(max(end_ptr - int(start_ptr), 0), self.capacity)
+        if self.compact_replay and {"next_obs", "next_critic"}.intersection(field_names):
+            # As with sampling, only publish rows with committed successors.
+            end_ptr = max(0, end_ptr - self.num_envs)
+        count = max(0, end_ptr - max(int(start_ptr), self._ptr_int - self.capacity))
         field_start = end_ptr - count
         index = field_start % self.capacity
         fields: dict[str, torch.Tensor] = {}
         for field_name in field_names:
+            if self.compact_replay and field_name in ("critic", "next_obs", "next_critic"):
+                self.check_nonfinite(context="read_committed_fields")
+                rows = (torch.arange(count, device=self._device) + index) % self.capacity
+                if field_name == "next_obs":
+                    fields[field_name] = self._compact_next(rows)[:, :self._obs_dim]
+                elif self._critic_dim == 0:
+                    raise KeyError(f"Replay field {field_name!r} is unavailable")
+                elif field_name == "next_critic":
+                    fields[field_name] = self._compact_next(rows, self._critic_cols)
+                else:
+                    fields[field_name] = self._gpu_storage[rows[:, None], self._critic_cols]
+                continue
             source = self._device_field_view(field_name)
             if count == 0:
                 fields[field_name] = source[:0]
@@ -715,6 +933,29 @@ class InProcessDeviceReplayBuffer:
         packed.copy_(scratch)
         torch.index_select(self._gpu_scalars, 0, indices, out=scalar_scratch)
         packed[:, self._scalar_sl].copy_(scalar_scratch)
+
+    def _verify_compact_startup(self, indices, target, vis_ptr, mask=None, tables=None):
+        """Compare the first raw/direct gather to eager, including signed zero bits."""
+        n = min(256, indices.numel())
+        ref = {
+            key: torch.empty_like(val[:n])
+            for key, val in self._slot_batch_view(0).items()
+            if key != "nstep_vec_rewards"
+        }
+        self._gather_compact(indices[:n], ref, vis_ptr)
+        if mask is not None:
+            ref.pop("next_critic")  # unused in the direct n-step learner
+            for key, table in (
+                ("actions", "action"), ("obs", "actor"), ("next_obs", "actor"),
+                ("nstep_mid_obs", "actor"), ("nstep_next_obs", "actor"),
+                ("critic", "critic"), ("nstep_next_critic", "critic"),
+            ):
+                perm, sign = tables[table]
+                x = ref[key].reshape(n, -1, perm.numel())
+                x.copy_(torch.where(mask[:n, None, None], x.index_select(2, perm) * sign, x))
+        for key, expected in ref.items():
+            if not torch.equal(expected.view(torch.int32), target[key][:n].view(torch.int32)):
+                raise RuntimeError(f"Compact Triton startup bitwise mismatch in {key}")
 
     def _verify_triton_startup(self, indices: torch.Tensor, slot: int) -> None:
         check_n = min(256, int(indices.numel()))
@@ -862,6 +1103,14 @@ class InProcessDeviceReplayBuffer:
     def _sample_indices(
         self, tick_id: int, vis_ptr: int, vis_size: int, use_override: bool
     ) -> torch.Tensor:
+        if self.compact_replay:
+            # Draw logical ages before PER. UniLab uniform draws do not apply
+            # a physical offset, even when current_ptr has wrapped.
+            oldest = vis_ptr - vis_size
+            vis_size -= self.num_envs
+            if vis_size <= 0:
+                raise ValueError("compact replay needs a committed successor before sampling")
+            vis_ptr = vis_size
         self._rng.manual_seed(self._base_seed + int(tick_id) * 1000003)
         draw_count = self._c51_per.candidate_count if self._c51_per is not None else self._sample_count
         if self.decay_step == 0 and use_override:
@@ -885,8 +1134,11 @@ class InProcessDeviceReplayBuffer:
                 device=self._device,
                 generator=self._rng,
             )
+        if self.compact_replay:
+            indices = (oldest + indices) % self.capacity
         if self._c51_per is not None:
-            self._c51_per.update_beta_for_iteration(int(tick_id))
+            if not getattr(self._c51_per, "_external_schedule_clock", False):
+                self._c51_per.update_beta_for_iteration(int(tick_id))
             indices = self._c51_per.resample_candidates(indices)
         return indices
 
@@ -901,6 +1153,27 @@ class InProcessDeviceReplayBuffer:
         checks = getattr(mirror, "_sym_checks", None)
         if not checks:
             return mask
+        if self.compact_replay:
+            valid = torch.ones_like(mask)
+            tail = indices
+            for k, (rows, active, _) in enumerate(self._compact_steps(indices, vis_ptr)):
+                if k:
+                    tail = torch.where(active, rows, tail)
+                    if "actor" in checks:
+                        cols, lows, highs, _ = checks["actor"]
+                        vals = self._gpu_storage[rows[:, None], cols]
+                        vals = torch.where(active[:, None], vals, 0).float()
+                        valid &= ((vals >= lows) & (vals <= highs)).all(dim=-1)
+            for table, (cols, lows, highs, _) in checks.items():
+                if table == "critic":
+                    cols = self._critic_cols[cols]
+                for vals in (
+                    self._gpu_storage[indices[:, None], cols],
+                    self._compact_next(indices, cols),
+                    self._compact_next(tail, cols),
+                ):
+                    valid &= ((vals.float() >= lows) & (vals.float() <= highs)).all(dim=-1)
+            return mask & valid
         cap = self.capacity
         envs = self.num_envs
         frontier = (vis_ptr - 1) % cap
@@ -1022,6 +1295,9 @@ class InProcessDeviceReplayBuffer:
             rb=self,
             scalars=self._gpu_scalars,
         )
+        if self.compact_replay and not self._direct_startup_verified:
+            self._verify_compact_startup(indices, target, vis_ptr, mask, mirror._tables)
+            self._direct_startup_verified = True
         if self._gpu_vec_rewards is not None and "nstep_vec_rewards" in target:
             from .vector_c51 import gather_n_step_vec_rewards
 
@@ -1060,7 +1336,20 @@ class InProcessDeviceReplayBuffer:
         vis_ptr = self._ptr_int if visible_ptr_override is None else int(visible_ptr_override)
         vis_size = self._size_int if visible_size_override is None else int(visible_size_override)
         indices = self._sample_indices(tick_id, vis_ptr, vis_size, visible_ptr_override is not None)
-        if self.n_step > 1:
+        if self.compact_replay and slot == 1 and len(self._gpu_packed) == 1:
+            for buffers in (self._gpu_packed, self._nstep_slots, self._vec_reward_slots):
+                if buffers:
+                    buffers.append(torch.zeros_like(buffers[0]))
+        if self.compact_replay:
+            target = self._slot_batch_view(slot)
+            if self._triton_gather is None:
+                self._gather_compact(indices, target, vis_ptr)
+            else:
+                self._triton_gather(self, indices, target, vis_ptr)
+                if not self._triton_startup_verified:
+                    self._verify_compact_startup(indices, target, vis_ptr)
+                    self._triton_startup_verified = True
+        elif self.n_step > 1:
             if self._triton_gather is not None:
                 self._triton_gather(
                     self._gpu_storage,
@@ -1160,6 +1449,10 @@ class InProcessDeviceReplayBuffer:
         self._scalar_scratch = None
         self._nstep_scratch = None
         self._gpu_scalars = None
+        if self.compact_replay:
+            self._term_storage = None
+            self._term_slot = None
+            self._critic_cols = None
         if self._c51_per is not None:
             self._c51_per.close()
         self._gpu_vec_rewards = None

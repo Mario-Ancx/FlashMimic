@@ -81,6 +81,27 @@
 
 *Notes*: `L40S · 45 GB EMA` was trained directly with `configs/g1_l40s_45gb.yaml` (training `seed=42`, eval `seed=7`, `230,850` updates in `4.87 h`, `40.19 GiB` peak VRAM, `99.988%` Uni / `95.064%` Strict / `8.36 mm` L / `56.2 mm` Drift / `64.97%` LAFAN1 Strict / `1.32 ms` CPU latency). `RTX 4090 · 24 GB EMA` completed `61,241` updates in `1.50 h` (`19.24 GiB` peak VRAM, `99.89%` Uni / `92.99%` Strict / `9.70 mm` L / `76.6 mm` Drift / `90.10%` LAFAN1 pass / `54.29%` LAFAN1 Strict / `42/58` flips / `1.35 ms` mean, `1.57 ms` p99 CPU latency, export parity `1.49×10⁻⁶`). In a separate settled extended fixed-update run on RTX 4090 24 GB (`267,840` updates, EMA half-life `5,801`, `6.11 h`, `19.21 GiB` peak VRAM), full evaluation reached `99.98%` Uni / `94.72%` Strict / `8.43 mm` L / `56.4 mm` Drift / `93.35%` LAFAN1 pass / `61.91%` LAFAN1 Strict / `48/58` flips / `1.14 ms` CPU latency. Static CPU export parity is `< 2×10⁻⁶` on H200 and RTX 5090 SWA (`1.33 ms`). In the checked-in presets, `configs/g1_default.yaml` (`90 min`, `230,850` schedule), `configs/g1_rtx5090_32gb.yaml` (`180 min`, `226,800` settled schedule, EMA `4,912`, SWA `[172, 174, 176, 178]` min), and `configs/g1_rtx4090_24gb.yaml` (`90 min`, `74,250` settled schedule, EMA `1,608`, SWA `[82, 84, 86, 88]` min) default to `progress_clock: wall_clock` matching their settled timed recipes (keep timed-budget and fixed-update rows strictly separate). `configs/g1_rtx4090_48gb.yaml` remains an unmeasured 48 GB workstation template (`230,850`-update horizon; archived paper Table VIII rows `L40S 4.62 h` and `4090-48 4.32 h` came from an earlier `267,840`-update recipe).
 
+### Fast 10-Minute Presets (`1× H200` & `1× RTX 4090 24 GB`, Strictly Opt-In)
+
+For rapid iteration on the full `129,430`-clip Unitree G1 library, three opt-in fast presets combine compact deduplicated FP16 replay, single-batch BatchNorm critic updates, Hadamard block-diagonal `paired_1x` equivariant actor layers, wall-clock-indexed schedules, and a two-stage pure-physics aerial-inversion curriculum (all features remain off by default in existing presets):
+
+| Preset | Hardware · Wall | `n` | Peak VRAM | Uni (%) | Strict (%) | `L` (mm) | `Drift` (mm) | LAFAN Strict (%) | Flips (`/58`) | CPU Sim2Sim |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| [`configs/g1_h200_10m.yaml`](configs/g1_h200_10m.yaml) | `1× H200 · 10 min` | 3 | `110.4 GiB` | `99.95` | `92.84` | `9.84` | `78.4` | `56.46` | `49.7` | `8/8` (`< 2×10⁻⁶`) |
+| [`configs/g1_rtx4090_15m.yaml`](configs/g1_rtx4090_15m.yaml) | `1× RTX 4090 24 GB · 15 min` | 1 | `18.6 GiB` | `99.86` | `90.03` | `10.96` | `92.4` | `48.38` | `50` | `8/8` (`1.4×10⁻⁶`) |
+| [`configs/g1_rtx4090_10m.yaml`](configs/g1_rtx4090_10m.yaml) | `1× RTX 4090 24 GB · 10 min` | 2 | `18.7 GiB` | `99.77` | `88.50` | `11.79` | `109.1` | `45.54` | `46.0` *(up to `50`)* | `8/8` (`1.3×10⁻⁶`) |
+
+```bash
+# 10-minute single-RTX-4090 (24 GB) training
+uv run flashmimic-train --config configs/g1_rtx4090_10m.yaml --motion-manifest "$FLASHMIMIC_MOTION_MANIFEST" --mmap-sidecar "$FLASHMIMIC_GLOBAL_MMAP_SIDECAR" --core-index "$FLASHMIMIC_CORE_INDEX" --clip-blacklist configs/data/g1_flat_blacklist.json --output-dir runs/g1_rtx4090_10m
+
+# 15-minute single-RTX-4090 (24 GB) Pareto preset
+uv run flashmimic-train --config configs/g1_rtx4090_15m.yaml --motion-manifest "$FLASHMIMIC_MOTION_MANIFEST" --mmap-sidecar "$FLASHMIMIC_GLOBAL_MMAP_SIDECAR" --core-index "$FLASHMIMIC_CORE_INDEX" --clip-blacklist configs/data/g1_flat_blacklist.json --output-dir runs/g1_rtx4090_15m
+
+# 10-minute single-H200 training
+uv run flashmimic-train --config configs/g1_h200_10m.yaml --motion-manifest "$FLASHMIMIC_MOTION_MANIFEST" --mmap-sidecar "$FLASHMIMIC_GLOBAL_MMAP_SIDECAR" --core-index "$FLASHMIMIC_CORE_INDEX" --clip-blacklist configs/data/g1_flat_blacklist.json --output-dir runs/g1_h200_10m
+```
+
 ### 3. Extensions & Physical Unitree G1 Deployment
 
 - **`FlashMimic-Terrain` (121-D `11×11` elevation scan + terrain annealing, `n=2`)**: `19.50±0.50 / 20` GRAIL-20 (`97.5%`), `11.50±0.50 / 12` unseen terrain assets (`95.8%`), `10.00 / 10` platforms, and `8.00 / 8` flat clips (`37.50±0.50 / 38` total; zeroed scan `21.00±2.00 / 38`), retaining `99.94%` flat fall-free / `94.79%` flat strict (`−0.33 pp` flat tax vs `95.12%`, `10.01 mm` L, `61.7 mm` drift). Unannealed training (`n=2`) reaches `19.50±0.50 / 20` GRAIL-20, `12.00 / 12` unseen assets, `10.00 / 10` platforms, `7.50±0.50 / 8` flat (`37.00 / 38`; zeroed scan `18.00 / 38`), `99.93%` / `93.87%` flat strict (`−1.25 pp`). *(GRAIL terrain box assets are hosted externally outside this code repository; pass `--terrain-pack <path.npz>` to enable terrain training from the CLI.)*
@@ -128,6 +149,7 @@ All G1 derivative presets inherit from [`configs/g1_default.yaml`](configs/g1_de
 - [`configs/g1_real.yaml`](configs/g1_real.yaml) — **`FlashMimic-Real`** hardware-deployment DR preset (`1× H200`, `180 min` / `461,700`, EMA)
 - [`configs/g1_terrain.yaml`](configs/g1_terrain.yaml) — **`FlashMimic-Terrain`** (`90 min` / `218,700`, `mjwarp_nconmax=96`; defaults OFF, auto-activates when `--terrain-pack <path.npz>` is passed)
 - [`configs/g1_rtx5090_32gb.yaml`](configs/g1_rtx5090_32gb.yaml) & [`configs/g1_rtx4090_24gb.yaml`](configs/g1_rtx4090_24gb.yaml) — Single-GPU consumer presets (`cpu_pinned` UVA, `>= 64 GiB` host RAM)
+- [`configs/g1_rtx4090_10m.yaml`](configs/g1_rtx4090_10m.yaml), [`configs/g1_rtx4090_15m.yaml`](configs/g1_rtx4090_15m.yaml), & [`configs/g1_h200_10m.yaml`](configs/g1_h200_10m.yaml) — Opt-in fast 10-minute / 15-minute presets (`compact_replay`, `critic_single_batch_bn`, `paired_1x` Hadamard equivariant actor, `wall_clock_schedules`)
 - [`configs/g1_l40s_45gb.yaml`](configs/g1_l40s_45gb.yaml) & [`configs/g1_rtx4090_48gb.yaml`](configs/g1_rtx4090_48gb.yaml) — Workstation presets (`cpu_pinned` UVA, `>= 96 GiB` host RAM, `230,850` updates; L40S verified at `4.87 h` / `40.19 GiB` / `95.064%` Strict)
 - [`configs/t800_default.yaml`](configs/t800_default.yaml) — **EngineAI T800 (25-DoF)** default recipe (`1× H200`, `90 min` / `261,000`, EMA)
 

@@ -27,7 +27,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
+import logging
 import math
+import os
 from typing import Any
 
 import numpy as np
@@ -77,6 +79,17 @@ ALLOWED_EXCITATION_SAMPLING_KEYS = frozenset({
     "power",
     "max_bin_boost",
     "blend_with_2d",
+    "late_blend_with_2d",
+    "late_anneal_start_frac",
+    "late_anneal_end_frac",
+    "split_inverted_tier",
+    "inverted_tier_floor",
+    "inverted_tier_floor_post_blend",
+    "inverted_tier_floor_late",
+    "inverted_tier_uniform",
+    "inverted_tier_uniform_blend",
+    "inverted_root_z_min",
+    "inverted_foot_z_min",
     "air_rot_requires_airborne",
     "propagate_t3_to_clip",
 })
@@ -472,6 +485,7 @@ class PhysicsFeasibleDRController:
         self._base_friction = geom_fric[:, 0, 0].clone()
 
         self._has_wrist_dr = engine.wrist_load_extra is not None
+        self._wrist_states: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
         self._wrist_ids: list[int] = []
         if self._has_wrist_dr:
             parts = [m_cpu.body(name).id for name in engine.spec.mass_bodies]
@@ -485,6 +499,59 @@ class PhysicsFeasibleDRController:
             inv_ratio = self._base_wrist_mass / self._loaded_wrist_mass.clamp_min(1e-8)
             self._loaded_wrist_inertia = inertia[:, self._wrist_ids].clone()
             self._base_wrist_inertia = self._loaded_wrist_inertia * inv_ratio[:, :, None]
+            if os.getenv("FLASHMIMIC_FAST_PDR_APPLY", "1") != "0":
+                if mass.is_cuda:
+                    with wp.ScopedStream(wp.stream_from_torch(torch.cuda.current_stream(dev))):
+                        self._snapshot_wrist_states(engine)
+                else:
+                    self._snapshot_wrist_states(engine)
+
+    def _set_wrist_constants(self, engine: Any, mass: torch.Tensor, inertia: torch.Tensor) -> None:
+        import mujoco_warp as mw
+        from mujoco_warp._src.types import SetConstGroup
+
+        for k, bid in enumerate(self._wrist_ids):
+            self._body_mass[:, bid].copy_(mass[:, k])
+            self._body_inertia[:, bid].copy_(inertia[:, k])
+        groups = int(SetConstGroup.FIXED | SetConstGroup.INERT0)
+        mw.set_const(engine.m, engine.d, groups=groups, restore=True)
+
+    @torch.no_grad()
+    def _snapshot_wrist_states(self, engine: Any) -> None:
+        """Discover per-world MJWarp constants affected by wrist load for zero-set_const apply."""
+        views = {}
+        for name, value in vars(engine.m).items():
+            if not isinstance(value, wp.array) or not all(value.shape):
+                continue
+            try:
+                views[name] = wp.to_torch(value)
+            except (TypeError, ValueError, RuntimeError) as exc:
+                logging.getLogger(__name__).warning(
+                    "Cannot inspect model field %s (%s), using per-step set_const", name, exc
+                )
+                return
+
+        initial = {name: t.clone() for name, t in views.items()}
+        states = []
+        try:
+            self._set_wrist_constants(engine, self._loaded_wrist_mass, self._loaded_wrist_inertia)
+            loaded = {name: t.clone() for name, t in views.items()}
+            self._set_wrist_constants(engine, self._base_wrist_mass, self._base_wrist_inertia)
+            for name, target in views.items():
+                if name not in ("body_mass", "body_inertia") and torch.equal(
+                    loaded[name].contiguous().view(torch.uint8), target.contiguous().view(torch.uint8)
+                ):
+                    continue
+                if target.shape[0] != engine.n:
+                    logging.getLogger(__name__).warning(
+                        "Wrist load affects unbatched model field %s, using per-step set_const", name
+                    )
+                    return
+                states.append((target, loaded[name], target.clone()))
+        finally:
+            for name, target in views.items():
+                target.copy_(initial[name])
+        self._wrist_states = states
 
     def apply(self, engine: Any) -> None:
         """Apply feasible per-env friction & wrist mass/inertia matching ``engine.clip``."""
@@ -495,18 +562,16 @@ class PhysicsFeasibleDRController:
 
         if self._has_wrist_dr:
             exempt = self.clip_disable_wrist.index_select(0, clip_l)
+            if self._wrist_states:
+                for target, loaded, base in self._wrist_states:
+                    mask = exempt.view(-1, *([1] * (target.ndim - 1)))
+                    torch.where(mask, base, loaded, out=target)
+                return
             new_m = torch.where(exempt[:, None], self._base_wrist_mass, self._loaded_wrist_mass)
             new_i = torch.where(
                 exempt[:, None, None], self._base_wrist_inertia, self._loaded_wrist_inertia
             )
-            for k, bid in enumerate(self._wrist_ids):
-                self._body_mass[:, bid].copy_(new_m[:, k])
-                self._body_inertia[:, bid].copy_(new_i[:, k])
-            import mujoco_warp as mw
-            from mujoco_warp._src.types import SetConstGroup
-
-            groups = int(SetConstGroup.FIXED | SetConstGroup.INERT0)
-            mw.set_const(engine.m, engine.d, groups=groups, restore=True)
+            self._set_wrist_constants(engine, new_m, new_i)
 
 
 # ---------------------------------------------------------------------------
@@ -703,7 +768,7 @@ def build_arm_joint_mask(spec: Any, device: torch.device) -> torch.Tensor:
 # ---------------------------------------------------------------------------
 
 if wp is not None:
-    from .fast_env import _huber
+    from .fast_env import _huber, ref_view, reference_kernels
     from .mdp import F, IntVector, angle2, mix, quat, vec, yaw
     from .terrain import _raycast_vertical_obbs_at_xy
 
@@ -740,6 +805,7 @@ if wp is not None:
         num_terrain_slots: int,
         floor_z: float,
         ray_z_offset: float,
+        ref_base: int = 0,
     ) -> float:
         """Extended excitation gate: linear/joint accel + root angular vel + AGL airborne/tilt open."""
         if dof <= 0 or gate_tau <= 0.0:
@@ -748,7 +814,8 @@ if wp is not None:
         c_first = int(0)
         if c_id > 0:
             c_first = ends[c_id - 1]
-        c_last = ends[c_id] - 1
+        c_first -= ref_base
+        c_last = ends[c_id] - 1 - ref_base
         k_start = wp.max(c_first, f - gate_win_back)
         k_end = wp.min(c_last, f + gate_win_fwd)
         log_eps_root = float(-13.815510557964274)
@@ -950,7 +1017,7 @@ if wp is not None:
 
     @wp.kernel
     def fused_rewards_dynamic_kernel(
-        ref: F, old_frame: IntVector, ids: IntVector, pos: wp.array3d(dtype=float), rot: wp.array3d(dtype=float),
+        table: Any, old_frame: IntVector, ids: IntVector, pos: wp.array3d(dtype=float), rot: wp.array3d(dtype=float),
         cv: wp.array3d(dtype=float), com: wp.array3d(dtype=float), q: F, v: F, ankle_before: F, peak: F,
         stats: F, score: F, limits: F, delta: wp.array3d(dtype=float), error_out: F, acc_weight: wp.array(dtype=float),
         channels: F, ground_z_5pt: F, ankle_ids: IntVector, body_roles: IntVector, dof: int, num_support: int,
@@ -971,8 +1038,9 @@ if wp is not None:
     ):
         """Single-launch fused reward kernel supporting extended excitation gate and upper-body lead."""
         i = wp.tid()
-        f = old_frame[i]
-        c_last = ends[clip[i]] - 1
+        ref, base = ref_view(table, i)
+        f = old_frame[i] - base
+        c_last = ends[clip[i]] - 1 - base
         f_arm = wp.where(arm_lead_enabled != 0, wp.min(c_last, f + arm_lead_frames), f)
 
         head_idx, knee_l, knee_r = body_roles[0], body_roles[1], body_roles[2]
@@ -1205,7 +1273,7 @@ if wp is not None:
         w_gate = float(1.0)
         if gate_enabled != 0:
             if use_precomputed_w_gate != 0:
-                w_gate = precomputed_w_gate[f]
+                w_gate = precomputed_w_gate[old_frame[i]]
             else:
                 w_gate = compute_ref_ext_gate_wp(
                     ref, ends, clip, f, i, body_cols, root_vel_col, 3,
@@ -1214,7 +1282,7 @@ if wp is not None:
                     gate_inv_root_dv, gate_inv_joint_ddq, gate_inv_root_omega,
                     gate_air_foot_z, gate_tilt_r22_max,
                     use_terrain_gz, box_pos, box_rot, box_half, box_active,
-                    num_terrain_slots, floor_z, ray_z_offset,
+                    num_terrain_slots, floor_z, ray_z_offset, base,
                 )
         acc_gate_out[i] = w_gate
         r_reg = reg_scale * (score[i, 2] + acc_weight[0] * w_gate * score[i, 3]) - 10.0 * lim
@@ -1222,6 +1290,10 @@ if wp is not None:
         channels[i, 1] = 0.02 * r_body
         channels[i, 2] = 0.02 * r_foot
         channels[i, 3] = 0.02 * r_reg
+
+    fused_rewards_dynamic_kernel, fused_rewards_dynamic_cached = reference_kernels(
+        fused_rewards_dynamic_kernel
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1251,6 +1323,17 @@ class ExcitationSamplingConfig:
     power: float = 0.5
     max_bin_boost: float = 100.0
     blend_with_2d: float = 0.0
+    late_blend_with_2d: float | None = None
+    late_anneal_start_frac: float = 0.65
+    late_anneal_end_frac: float = 0.90
+    split_inverted_tier: bool = False
+    inverted_tier_floor: float = 0.0
+    inverted_tier_floor_post_blend: bool = False
+    inverted_tier_floor_late: float | None = None
+    inverted_tier_uniform: bool = False
+    inverted_tier_uniform_blend: float = 0.0
+    inverted_root_z_min: float = 0.0
+    inverted_foot_z_min: float | None = None
     air_rot_requires_airborne: bool = True
     propagate_t3_to_clip: bool = False
 
@@ -1284,6 +1367,59 @@ class ExcitationSamplingConfig:
         object.__setattr__(
             self, "blend_with_2d", _req_float("blend_with_2d", self.blend_with_2d, 0.0, 1.0)
         )
+        if self.late_blend_with_2d is not None:
+            object.__setattr__(
+                self,
+                "late_blend_with_2d",
+                _req_float("late_blend_with_2d", self.late_blend_with_2d, 0.0, 1.0),
+            )
+        ls = _req_float("late_anneal_start_frac", self.late_anneal_start_frac, 0.0, 1.0)
+        le = _req_float("late_anneal_end_frac", self.late_anneal_end_frac, 0.0, 1.0)
+        if ls > le:
+            raise ValueError(f"late_anneal_start_frac ({ls}) > late_anneal_end_frac ({le})")
+        object.__setattr__(self, "late_anneal_start_frac", ls)
+        object.__setattr__(self, "late_anneal_end_frac", le)
+        if not isinstance(self.split_inverted_tier, bool):
+            raise ValueError(
+                f"excitation_sampling.split_inverted_tier must be bool, got {self.split_inverted_tier!r}"
+            )
+        object.__setattr__(
+            self,
+            "inverted_tier_floor",
+            _req_float("inverted_tier_floor", self.inverted_tier_floor, 0.0, 0.40),
+        )
+        if not isinstance(self.inverted_tier_floor_post_blend, bool):
+            raise ValueError(
+                "excitation_sampling.inverted_tier_floor_post_blend must be bool, "
+                f"got {self.inverted_tier_floor_post_blend!r}"
+            )
+        if self.inverted_tier_floor_late is not None:
+            object.__setattr__(
+                self,
+                "inverted_tier_floor_late",
+                _req_float("inverted_tier_floor_late", self.inverted_tier_floor_late, 0.0, 0.40),
+            )
+        if not isinstance(self.inverted_tier_uniform, bool):
+            raise ValueError(
+                "excitation_sampling.inverted_tier_uniform must be bool, "
+                f"got {self.inverted_tier_uniform!r}"
+            )
+        object.__setattr__(
+            self,
+            "inverted_tier_uniform_blend",
+            _req_float("inverted_tier_uniform_blend", self.inverted_tier_uniform_blend, 0.0, 1.0),
+        )
+        object.__setattr__(
+            self,
+            "inverted_root_z_min",
+            _req_float("inverted_root_z_min", self.inverted_root_z_min, 0.0, 3.0),
+        )
+        if self.inverted_foot_z_min is not None:
+            object.__setattr__(
+                self,
+                "inverted_foot_z_min",
+                _req_float("inverted_foot_z_min", self.inverted_foot_z_min, 0.02, 2.0),
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1315,6 +1451,17 @@ def parse_excitation_sampling_config(raw: Any) -> ExcitationSamplingConfig | Non
         power=raw.get("power", 0.5),
         max_bin_boost=raw.get("max_bin_boost", 100.0),
         blend_with_2d=raw.get("blend_with_2d", 0.0),
+        late_blend_with_2d=raw.get("late_blend_with_2d"),
+        late_anneal_start_frac=raw.get("late_anneal_start_frac", 0.65),
+        late_anneal_end_frac=raw.get("late_anneal_end_frac", 0.90),
+        split_inverted_tier=raw.get("split_inverted_tier", False),
+        inverted_tier_floor=raw.get("inverted_tier_floor", 0.0),
+        inverted_tier_floor_post_blend=raw.get("inverted_tier_floor_post_blend", False),
+        inverted_tier_floor_late=raw.get("inverted_tier_floor_late"),
+        inverted_tier_uniform=raw.get("inverted_tier_uniform", False),
+        inverted_tier_uniform_blend=raw.get("inverted_tier_uniform_blend", 0.0),
+        inverted_root_z_min=raw.get("inverted_root_z_min", 0.0),
+        inverted_foot_z_min=raw.get("inverted_foot_z_min"),
         air_rot_requires_airborne=raw.get("air_rot_requires_airborne", True),
         propagate_t3_to_clip=raw.get("propagate_t3_to_clip", False),
     )
@@ -1340,6 +1487,13 @@ def compute_excitation_bin_balance(
     max_omega = torch.zeros(n_bins, dtype=torch.float32, device=dev)
     min_r22 = torch.full((n_bins,), 2.0, dtype=torch.float32, device=dev)
     max_min_fz = torch.full((n_bins,), -10.0, dtype=torch.float32, device=dev)
+    has_inv_air = torch.zeros(n_bins, dtype=torch.int32, device=dev)
+    inv_fz_thresh = (
+        float(cfg.inverted_foot_z_min)
+        if cfg.inverted_foot_z_min is not None
+        else float(cfg.airborne_foot_z)
+    )
+    inv_rz_thresh = float(cfg.inverted_root_z_min)
 
     n_frames = int(ref.shape[0])
     chunk = 1 << 20
@@ -1359,6 +1513,11 @@ def compute_excitation_bin_balance(
         min_r22.scatter_reduce_(0, idx, r22, "amin", include_self=True)
         min_fz = torch.minimum(piece[:, fl_z_col], piece[:, fr_z_col])
         max_min_fz.scatter_reduce_(0, idx, min_fz, "amax", include_self=True)
+        if cfg.split_inverted_tier:
+            frame_t4 = (min_fz > inv_fz_thresh) & (r22 < cfg.tilt_r22_inv)
+            if inv_rz_thresh > 0.0:
+                frame_t4 = frame_t4 & (piece[:, 2] > inv_rz_thresh)
+            has_inv_air.scatter_reduce_(0, idx, frame_t4.to(torch.int32), "amax", include_self=True)
 
     sizes_d = sampler.sizes.double()
     active_mask = sampler.weights > 0.0
@@ -1369,6 +1528,16 @@ def compute_excitation_bin_balance(
     v_bin = (speed / 0.5).floor().clamp(0, 10).long()
 
     is_air = max_min_fz > cfg.airborne_foot_z
+    is_t4 = torch.zeros(n_bins, dtype=torch.bool, device=dev)
+    if cfg.split_inverted_tier:
+        is_t4 = has_inv_air > 0
+        if cfg.propagate_t3_to_clip:
+            n_clips = int(sampler.base.shape[0])
+            clip_t4 = torch.zeros(n_clips, dtype=torch.int32, device=dev)
+            clip_t4.scatter_reduce_(
+                0, sampler.ids.long(), is_t4.to(torch.int32), reduce="amax", include_self=True
+            )
+            is_t4 = clip_t4.index_select(0, sampler.ids.long()) > 0
     if cfg.air_rot_requires_airborne:
         is_t3 = is_air & ((min_r22 < cfg.tilt_r22_air) | (max_omega >= cfg.ang_vel_high))
     else:
@@ -1384,15 +1553,19 @@ def compute_excitation_bin_balance(
             0, sampler.ids.long(), is_t3.to(torch.int32), reduce="amax", include_self=True
         )
         is_t3 = clip_t3.index_select(0, sampler.ids.long()) > 0
-    is_t2 = (~is_t3) & is_air
-    is_t1 = (~is_t3) & (~is_t2) & ((max_omega >= cfg.ang_vel_med) | (min_r22 < cfg.tilt_r22_med))
+    is_t3 = is_t3 & (~is_t4)
+    is_t2 = (~is_t4) & (~is_t3) & is_air
+    is_t1 = (~is_t4) & (~is_t3) & (~is_t2) & ((max_omega >= cfg.ang_vel_med) | (min_r22 < cfg.tilt_r22_med))
     tier = torch.zeros(n_bins, dtype=torch.long, device=dev)
     tier = torch.where(is_t1, torch.ones_like(tier), tier)
     tier = torch.where(is_t2, torch.full_like(tier, 2), tier)
     tier = torch.where(is_t3, torch.full_like(tier, 3), tier)
+    if cfg.split_inverted_tier:
+        tier = torch.where(is_t4, torch.full_like(tier, 4), tier)
 
+    num_tiers = 5 if cfg.split_inverted_tier else 4
     cell_3d = tier * 121 + z_bin * 11 + v_bin
-    mass_3d = torch.zeros(4 * 121, dtype=torch.float64, device=dev)
+    mass_3d = torch.zeros(num_tiers * 121, dtype=torch.float64, device=dev)
     mass_3d.scatter_add_(0, cell_3d, sizes_eff)
 
     raw_w = torch.where(
@@ -1411,6 +1584,33 @@ def compute_excitation_bin_balance(
         bal_3d = torch.minimum(bal_3d, unif_bal * float(cfg.max_bin_boost))
         bal_3d = bal_3d / bal_3d.sum().clamp_min(1e-12)
 
+    def _apply_t4_floor(bal: torch.Tensor, target_floor: float) -> torch.Tensor:
+        if not (cfg.split_inverted_tier and target_floor > 0.0):
+            return bal
+        t4_active = active_mask & is_t4
+        t4_mass = float(bal[t4_active].sum().item())
+        u_blend = 1.0 if cfg.inverted_tier_uniform else float(cfg.inverted_tier_uniform_blend)
+        if t4_mass > 0.0 and (t4_mass < target_floor or u_blend > 0.0):
+            eff_target = max(target_floor, t4_mass)
+            rest_mass = max(1.0 - t4_mass, 1e-12)
+            cell_vals = bal * (eff_target / t4_mass)
+            if u_blend > 0.0:
+                t4_frames = float(sizes_eff[t4_active].sum().item())
+                unif_vals = sizes_eff * (eff_target / max(t4_frames, 1.0))
+                t4_vals = (1.0 - u_blend) * cell_vals + u_blend * unif_vals
+            else:
+                t4_vals = cell_vals
+            out = torch.where(
+                t4_active,
+                t4_vals,
+                bal * ((1.0 - eff_target) / rest_mass),
+            )
+            return out / out.sum().clamp_min(1e-12)
+        return bal
+
+    if not cfg.inverted_tier_floor_post_blend:
+        bal_3d = _apply_t4_floor(bal_3d, float(cfg.inverted_tier_floor))
+
     old_bal = sampler.balance.double()
     if cfg.blend_with_2d > 0.0:
         a_2d = float(cfg.blend_with_2d)
@@ -1419,13 +1619,17 @@ def compute_excitation_bin_balance(
     else:
         new_bal = bal_3d
 
-    tier_stats: dict[str, Any] = {}
-    for t_id, t_name in (
+    if cfg.inverted_tier_floor_post_blend:
+        new_bal = _apply_t4_floor(new_bal, float(cfg.inverted_tier_floor))
+
+    tier_defs = (
         (0, "tier0_grounded"),
         (1, "tier1_agile"),
         (2, "tier2_airborne"),
         (3, "tier3_extreme_dynamic"),
-    ):
+    ) + (((4, "tier4_inverted_airborne"),) if cfg.split_inverted_tier else ())
+    tier_stats: dict[str, Any] = {}
+    for t_id, t_name in tier_defs:
         tm = active_mask & (tier == t_id)
         f_frac = float(sizes_eff[tm].sum().item() / max(total_frames_eff, 1.0))
         b2_frac = float(old_bal[tm].sum().item())
@@ -1448,7 +1652,58 @@ def apply_excitation_balance_to_sampler(
     cfg: ExcitationSamplingConfig,
 ) -> dict[str, Any]:
     """Replace ``sampler.balance`` in-place with pure-physics 3D excitation balance & refresh CDF."""
+    orig_2d = sampler.balance.clone()
     new_bal, audit = compute_excitation_bin_balance(sampler, ref, spec, cfg)
+    has_late_stage = (
+        cfg.late_blend_with_2d is not None or cfg.inverted_tier_floor_late is not None
+    )
+    if has_late_stage and hasattr(sampler, "install_excitation_schedule"):
+        if cfg.inverted_tier_floor_post_blend or cfg.inverted_tier_floor_late is not None:
+            late_blend = (
+                cfg.late_blend_with_2d
+                if cfg.late_blend_with_2d is not None
+                else cfg.blend_with_2d
+            )
+            late_floor = (
+                cfg.inverted_tier_floor_late
+                if cfg.inverted_tier_floor_late is not None
+                else cfg.inverted_tier_floor
+            )
+            late_cfg = ExcitationSamplingConfig(
+                **{
+                    **cfg.to_dict(),
+                    "blend_with_2d": late_blend,
+                    "inverted_tier_floor": late_floor,
+                    "late_blend_with_2d": None,
+                    "inverted_tier_floor_late": None,
+                }
+            )
+            bal_late, _ = compute_excitation_bin_balance(sampler, ref, spec, late_cfg)
+            sampler.install_excitation_schedule(
+                bal_2d=bal_late,
+                bal_3d=new_bal,
+                start_blend=0.0,
+                end_blend=1.0,
+                start_frac=cfg.late_anneal_start_frac,
+                end_frac=cfg.late_anneal_end_frac,
+            )
+        else:
+            # Recover pure 3D balance for smooth two-stage in-place interpolation during training.
+            if cfg.blend_with_2d < 1.0:
+                pure_cfg = ExcitationSamplingConfig(
+                    **{**cfg.to_dict(), "blend_with_2d": 0.0, "late_blend_with_2d": None}
+                )
+                bal_3d_pure, _ = compute_excitation_bin_balance(sampler, ref, spec, pure_cfg)
+            else:
+                bal_3d_pure = orig_2d.clone()
+            sampler.install_excitation_schedule(
+                bal_2d=orig_2d,
+                bal_3d=bal_3d_pure,
+                start_blend=cfg.blend_with_2d,
+                end_blend=cfg.late_blend_with_2d,
+                start_frac=cfg.late_anneal_start_frac,
+                end_frac=cfg.late_anneal_end_frac,
+            )
     sampler.balance.copy_(new_bal)
     sampler.refresh()
     return audit
@@ -1507,7 +1762,7 @@ def init_engine_dynamic_physics(engine: Any, env_cfg: Mapping[str, Any], m_cpu: 
             acc_cfg is not None
             and acc_cfg.is_extended
             and wp is not None
-            and not engine.ref.is_cuda
+            and (not engine.ref.is_cuda or os.getenv("FLASHMIMIC_PRECOMPUTE_CUDA_GATE", "1") != "0")
             and str(dev).startswith("cuda")
         ):
             engine._precomputed_w_gate = precompute_flat_ref_ext_gate_gpu(
@@ -1525,7 +1780,7 @@ def precompute_flat_ref_ext_gate_gpu(
     device: torch.device | str = "cuda:0",
     chunk_frames: int = 1 << 20,
 ) -> torch.Tensor:
-    """Precompute exact ``compute_ref_ext_gate_wp`` for every frame of a flat CPU motion table."""
+    """Precompute exact ``compute_ref_ext_gate_wp`` for a flat CPU or CUDA motion table."""
     from flashmimic.tasks.analytical_terrain import DEFAULT_RAY_ORIGIN_Z_OFFSET
 
     dev = torch.device(device)
@@ -1561,7 +1816,11 @@ def precompute_flat_ref_ext_gate_gpu(
         f1 = int(ends_cpu[c1 - 1].item())
         m = f1 - f0
 
-        ref_gpu = ref_cpu[f0:f1].to(dev, non_blocking=False).contiguous()
+        ref_gpu = ref_cpu[f0:f1]
+        if ref_cpu.device != dev:
+            ref_gpu = ref_gpu.to(dev, non_blocking=False)
+        if not ref_gpu.is_contiguous():
+            ref_gpu = ref_gpu.contiguous()
         ends_local = (ends_cpu[c0:c1] - f0).to(dev, dtype=torch.int32).contiguous()
         starts_local = torch.empty_like(ends_local)
         starts_local[0] = 0
@@ -1595,7 +1854,8 @@ def precompute_flat_ref_ext_gate_gpu(
         c0 = c1
         f0 = f1
 
-    torch.cuda.synchronize(dev)
+    if dev.type == "cuda":
+        torch.cuda.synchronize(dev)
     return out
 
 
@@ -1691,7 +1951,8 @@ def build_dynamic_reward_args(engine: Any) -> list[Any] | None:
 
 
 def launch_dynamic_rewards(engine: Any) -> None:
-    wp.launch(fused_rewards_dynamic_kernel, engine.n, inputs=engine._fe_dynamic_rew_args)
+    kernel = fused_rewards_dynamic_cached if engine._cache_rewards else fused_rewards_dynamic_kernel
+    wp.launch(kernel, engine.n, inputs=engine._fe_dynamic_rew_args)
 
 
 def apply_dynamic_rewards_torch(

@@ -136,7 +136,7 @@ def critic_trunk_forward(
     *,
     training: bool,
 ) -> torch.Tensor:
-    """Run ``embedder + encoder`` on all rows (exact 2B BatchNorm stats & backward)."""
+    """Run ``embedder + encoder`` on the supplied B or joint 2B rows."""
     x = torch.cat((observations, actions), dim=-1)
     num_qs = critic.predictor.logit_w.weight.shape[0]
     x = x.unsqueeze(0).expand(num_qs, -1, -1)
@@ -587,8 +587,13 @@ if _HAS_TRITON:
         mode,
         group,
         row,
+        skip_ptr,
+        HAS_SKIP: tl.constexpr,
         BLOCK: tl.constexpr,
     ):
+        if HAS_SKIP:
+            if tl.load(skip_ptr) != 0:
+                return
         pid = tl.program_id(0).to(tl.int64)
         g = tl.load(group + pid).to(tl.int64)
         r = tl.load(row + pid).to(tl.int64)
@@ -761,8 +766,21 @@ class SonicRowRenormalizer:
             for block, items in sorted(classes.items())
         ]
 
+    @property
+    def supports_skip_flag(self) -> bool:
+        return not self._fallbacks and self._tables is not None and all(
+            first.is_cuda and (joint is None or joint.is_cuda)
+            for first, joint, _mode, _gain in self._groups
+        )
+
     @torch.no_grad()
-    def __call__(self) -> None:
+    def __call__(self, skip_flag: torch.Tensor | None = None) -> None:
+        if skip_flag is not None and not skip_flag.is_cuda:
+            if bool(skip_flag.item()):
+                return
+            skip_flag = None
+        if skip_flag is not None and not self.supports_skip_flag:
+            raise ValueError("Device-side skip requires table-only CUDA normalization")
         if self._groups and any(
             first.device.type != "cuda" or (joint is not None and joint.device.type != "cuda")
             for first, joint, _m, _g in self._groups
@@ -806,6 +824,8 @@ class SonicRowRenormalizer:
                     mode,
                     group,
                     row,
+                    skip_flag,
+                    HAS_SKIP=skip_flag is not None,
                     BLOCK=block,
                     num_warps=_RENORM_WARPS.get(block, 16),
                 )

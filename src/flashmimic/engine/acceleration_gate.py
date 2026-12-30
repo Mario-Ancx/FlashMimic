@@ -557,6 +557,7 @@ if wp is not None:
         gate_win_fwd: int,
         gate_inv_root_dv: float,
         gate_inv_joint_ddq: float,
+        ref_base: int = 0,
     ) -> float:
         """Compute reference-acceleration gate inside Warp kernels (exact parity with Torch)."""
         if dof <= 0 or gate_tau <= 0.0:
@@ -565,7 +566,8 @@ if wp is not None:
         c_first = int(0)
         if c_id > 0:
             c_first = ends[c_id - 1]
-        c_last = ends[c_id] - 1
+        c_first -= ref_base
+        c_last = ends[c_id] - 1 - ref_base
         k_start = wp.max(c_first, f - gate_win_back)
         k_end = wp.min(c_last, f + gate_win_fwd)
         log_eps_root = float(-13.815510557964274)

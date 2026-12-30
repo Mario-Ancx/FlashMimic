@@ -18,13 +18,15 @@ ALLOWED_TOP_LEVEL_KEYS = frozenset({
 
 ALLOWED_FLASHMIMIC_KEYS = frozenset({
     "robot", "arm", "variant", "checkpoint_selection", "engine", "progress_clock",
-    "wall_clock_minutes", "updates_per_minute", "schedule_steps", "total_updates",
+    "wall_clock_minutes", "wall_clock_schedules", "updates_per_minute", "schedule_steps", "total_updates",
     "lr_scale", "fast_env", "direct_mirror", "fused_add_step", "fast_pipeline",
     "updates_per_env_step", "updates_per_step", "env_steps_per_update", "overlap_streams",
-    "motion_table_storage", "future_frame_offsets", "fine_local_reward", "reward_reg_scale",
+    "motion_table_storage", "gpu_ref_cache_frames", "future_frame_offsets", "fine_local_reward", "reward_reg_scale",
     "friction_stratified", "control_delay_prob", "control_delay_prob_start",
     "control_delay_ramp", "wrist_load_dr", "sampler", "source_core_index",
-    "source_core_sha256", "source_schedule_mode", "allow_uniform_fallback",
+    "source_core_sha256", "source_schedule_mode", "crit_rewind_range",
+    "sampler_fail_prior", "sampler_visit_prior", "sampler_fail_mix", "sampler_base_rewind",
+    "sampler_fail_decay", "allow_uniform_fallback",
     "clip_blacklist_path", "clip_blacklist_sha256", "exclude_clip_ids", "exclude_source_clip_ids", "expected_active_clips", "data_root",
     "mjwarp_nconmax", "mjwarp_njmax", "terrain_enabled", "terrain_prob_knots",
     "terrain_prob_start", "terrain_prob_end", "terrain_ramp_frac", "terrain_box_slots",
@@ -51,15 +53,16 @@ ALLOWED_ALGO_PARAMS_KEYS = frozenset({
     "actor_num_blocks", "critic_num_blocks", "actor_bc_alpha", "actor_noise_zeta_mu",
     "actor_noise_zeta_max", "actor_config", "actor_update_every", "actor_ema_half_lives",
     "actor_normalize_parameters", "critic_normalize_parameters", "actor_log_std_bounds",
+    "critic_single_batch_bn",
     "critic_min_v", "critic_max_v", "critic_target_reduction", "q_aggregation",
     "temp_initial_value", "temp_target_sigma", "temp_target_entropy",
     "temp_target_entropy_anneal", "temperature_lr", "temperature_lr_end",
     "temperature_weight_decay", "min_log_temp", "learning_rate_init", "learning_rate_peak",
     "learning_rate_end", "learning_rate_warmup_steps", "learning_rate_decay_steps",
-    "lr_cosine_power", "optimizer_betas", "optimizer_weight_decay", "gamma_ramp", "n_step",
+    "lr_cosine_power", "critic_lr_scale", "optimizer_betas", "optimizer_weight_decay", "gamma_ramp", "n_step",
     "n_step_replay_triton", "vector_c51", "c51_per",
     "replay_batch_transform", "decay_step", "replay_min_weight", "replay_num_buckets",
-    "clamp_finite_rewards_in_replay",
+    "clamp_finite_rewards_in_replay", "compact_replay",
     "residual_action_acc_ramp", "tanh_gradient", "amp_dtype",
     "use_compile", "compile_full_objectives", "compile_actor_inference",
     "compile_actor_inference_cudagraph", "compile_native_batch_norm",
@@ -112,7 +115,7 @@ ALLOWED_ACTION_JOINT_POS_KEYS = frozenset({
 
 ALLOWED_TRAINING_KEYS = frozenset({
     "task_name", "sim_backend", "use_amp", "log_dir", "log_root",
-    "log_interval", "replay_storage_dtype", "single_process_1g",
+    "log_interval", "replay_storage_dtype", "single_process_1g", "compact_replay",
 })
 ALLOWED_SINGLE_PROCESS_KEYS = frozenset({"overlap_streams"})
 ALLOWED_RUNTIME_KEYS = frozenset({
@@ -208,6 +211,18 @@ def validate_dotted_targets(cfg: Mapping[str, Any]) -> None:
                 _walk(item, f"{path}[{idx}]")
 
     _walk(cfg)
+
+
+def validate_gpu_ref_cache_frames(value: Any, max_future: int) -> int:
+    """Reserve two history frames, current, one advance and the full goal horizon."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"flashmimic.gpu_ref_cache_frames must be an int >= 0, got {value!r}")
+    if value and value < max_future + 4:
+        raise ValueError(
+            f"flashmimic.gpu_ref_cache_frames must be 0 or >= {max_future + 4} "
+            f"(max(future_frame_offsets) + 4), got {value}"
+        )
+    return value
 
 
 def check_explicit_motion_param_conflicts(raw: Mapping[str, Any]) -> None:
