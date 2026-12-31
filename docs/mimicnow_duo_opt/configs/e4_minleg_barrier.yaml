@@ -1,0 +1,17 @@
+# Ablation E4: Fixed Single-Min-Leg Pre-Contact Clearance Barrier ONLY (2.5 cm margin, weight 0.20, no survival_beta)
+base_config: g1_rtx5070ti_16gb_base.yaml
+
+flashmimic:
+  variant: g1_rtx5070ti_16gb_e4_minleg_barrier
+  clearance_barrier:
+    enabled: true
+    leg_margin: 0.025
+    other_margin: 0.01
+    leg_weight: 0.20
+    other_weight: 0.05
+    pair_clip: 2.0
+    include_other_pairs: false
+    survival_beta: 0.0
+
+training:
+  log_dir: runs/lafan862_e4_minleg_barrier_s42

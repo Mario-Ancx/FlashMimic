@@ -1,0 +1,24 @@
+# Ablation E2: Thompson Sampling + Late Zero-Sync Forward Physics Screening ONLY (no barrier, no carried cache)
+base_config: g1_rtx5070ti_16gb_base.yaml
+
+flashmimic:
+  variant: g1_rtx5070ti_16gb_e2_ts_screen
+  sampler_thompson_sampling: true
+  sampler_thompson_pool_k: 0
+  sampler_thompson_pseudo_success: 1.0
+  forward_screening:
+    enabled: true
+    start_frac: 0.50
+    interval_frac: 0.18
+    shard_size: 0
+    batch_size: 1024
+    max_steps_per_clip: 1000
+    risk_threshold: 0.70
+    branch_lookback: 60
+    branch_offsets: [15, 30, 45]
+    fail_boost: 8.0
+    risk_boost: 1.5
+    seed_boundary_cache: false
+
+training:
+  log_dir: runs/lafan862_e2_ts_screen_s42

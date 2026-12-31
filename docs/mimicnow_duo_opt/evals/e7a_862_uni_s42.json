@@ -1,0 +1,102 @@
+{
+  "schema": "flashmimic.eval-summary.v1",
+  "manifest_sha256": "7522048c030a98ab714f15102bca589d8c56c9817d7c53eb5476567844b6c58e",
+  "same_frame_aligned": true,
+  "rate_unit": "percent",
+  "comparison_mode": "single_policy",
+  "pd_aligned": true,
+  "actuator_alignment": {
+    "profile": "g1_29dof_native_pd",
+    "pd_aligned": true,
+    "verified": true,
+    "checked_fields": [
+      "joint_order",
+      "actuator_types",
+      "actuator_forcelimited",
+      "actuator_gear",
+      "kp",
+      "kd",
+      "gainprm",
+      "biasprm",
+      "forcerange",
+      "ctrllimited",
+      "static_qfrc_equivalence",
+      "armature",
+      "action_scale",
+      "vff",
+      "timestep"
+    ],
+    "mismatches": []
+  },
+  "cohort_scope": {
+    "full_corpus_survival": true,
+    "common_paired_error": false,
+    "evaluated_clips": 862,
+    "manifest_total_clips": 862,
+    "completed_clips": 855
+  },
+  "rows": [
+    {
+      "variant": "g1_rtx5070ti_fast16g_16m_base",
+      "protocol": "supermimic",
+      "seed": 7,
+      "weight_type": "ema",
+      "same_frame_aligned": true,
+      "total_clips": 862,
+      "passed": 855,
+      "failed": 7,
+      "unresolved": 0,
+      "pass_rate": 99.1879,
+      "mpjpe_l_mm": 21.5306,
+      "drift_mm": 197.8101,
+      "pd_aligned": true,
+      "actuator_alignment": {
+        "profile": "g1_29dof_native_pd",
+        "pd_aligned": true,
+        "verified": true,
+        "checked_fields": [
+          "joint_order",
+          "actuator_types",
+          "actuator_forcelimited",
+          "actuator_gear",
+          "kp",
+          "kd",
+          "gainprm",
+          "biasprm",
+          "forcerange",
+          "ctrllimited",
+          "static_qfrc_equivalence",
+          "armature",
+          "action_scale",
+          "vff",
+          "timestep"
+        ],
+        "mismatches": []
+      },
+      "cohort_scope": {
+        "full_corpus_survival": true,
+        "common_paired_error": false,
+        "evaluated_clips": 862,
+        "manifest_total_clips": 862,
+        "completed_clips": 855
+      },
+      "clip_integrity_verified": true
+    }
+  ],
+  "summary": [
+    {
+      "variant": "g1_rtx5070ti_fast16g_16m_base",
+      "protocol": "supermimic",
+      "weight_type": "ema",
+      "n_seeds": 1,
+      "seeds": [
+        7
+      ],
+      "rate_unit": "percent",
+      "pass_rate": 99.1879,
+      "mpjpe_l_mm": 21.5306,
+      "drift_mm": 197.8101
+    }
+  ],
+  "clip_integrity_verified": true
+}

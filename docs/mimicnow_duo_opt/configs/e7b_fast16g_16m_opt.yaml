@@ -1,0 +1,35 @@
+# Experiment E7b: High-Throughput 16 GB Consumer GPU + Late Long-Tail Screening & Carried-State (16 min)
+# Strictly matched 16-min wall-clock budget & backbone to E7a (~25,600 updates ~= RTX 4090 10-min updates).
+# Engages zero-host-sync forward physics screening and phase-aligned carried-state + pre-failure branch resets
+# at start_frac=0.50 (t=8.0 min, where coverage is already >93%) with 4 screening rounds (~11 s total = 1.15% overhead).
+base_config: /home/ancx/mimic/experiments_log/configs/e7a_fast16g_16m_base.yaml
+
+flashmimic:
+  variant: g1_rtx5070ti_fast16g_16m_opt
+  sampler_thompson_sampling: false
+  carried_state:
+    enabled: true
+    segment_frames: 50
+    cache_slots: 16384
+    carried_prob: 0.35
+    branch_pool_size: 2048
+    branch_prob: 0.18
+    frame0_prob: 0.10
+    restore_prev_action: true
+    start_frac: 0.50
+  forward_screening:
+    enabled: true
+    start_frac: 0.50
+    interval_frac: 0.12
+    shard_size: 0
+    batch_size: 1024
+    max_steps_per_clip: 1000
+    risk_threshold: 0.65
+    branch_lookback: 60
+    branch_offsets: [15, 30, 45]
+    fail_boost: 10.0
+    risk_boost: 2.0
+    seed_boundary_cache: true
+
+training:
+  log_dir: runs/lafan862_fast16g_16m_opt_s42

@@ -1,0 +1,79 @@
+# Experiment E7a: High-Throughput 16 GB Consumer GPU Baseline (16 min ~= RTX 4090 10 min updates)
+# Matches ~25,600 gradient updates (16 min x ~1,600 updates/min on RTX 5070 Ti, E=6144, B=4096, UTD=3),
+# equivalent in update count to official configs/g1_rtx4090_10m.yaml (24,900 updates in 10 min on RTX 4090).
+base_config: g1_default.yaml
+
+flashmimic:
+  variant: g1_rtx5070ti_fast16g_16m_base
+  wall_clock_minutes: 16
+  wall_clock_schedules: true
+  updates_per_minute: 1600.0
+  schedule_steps: 25600
+  swa_clock: wall_clock
+  swa_wall_clock_minutes: [14.4, 14.8, 15.2, 15.6]
+  updates_per_env_step: 3
+  source_schedule_mode: fast_10m_v2
+  crit_rewind_range: [15, 60]
+  sampler_fail_prior: 0.05
+  sampler_visit_prior: 1.0
+  sampler_fail_mix: 0.50
+  sampler_base_rewind: 75
+  sampler_fail_decay: 0.992
+  excitation_sampling:
+    enabled: true
+    ang_vel_med: 3.0
+    ang_vel_high: 5.5
+    tilt_r22_med: 0.7
+    tilt_r22_air: 0.5
+    tilt_r22_inv: 0.0
+    airborne_foot_z: 0.16
+    power: 0.5
+    max_bin_boost: 100.0
+    blend_with_2d: 0.7
+    air_rot_requires_airborne: true
+    propagate_t3_to_clip: true
+
+algo:
+  num_envs: 6144
+  batch_size: 4096
+  replay_buffer_n: 160
+  updates_per_env_step: 3
+  learning_starts: 32
+  critic_hidden_dim: 1024
+  max_iterations: 25600
+  actor_lr: 0.00075
+  critic_lr: 0.00075
+  tau: 0.045
+  algo_params:
+    actor_config:
+      kwargs:
+        equivariant_mode: paired_1x
+    actor_update_every: 1
+    actor_ema_half_lives: [380]
+    compact_replay: true
+    critic_single_batch_bn: true
+    learning_rate_init: 0.00025
+    learning_rate_peak: 0.00075
+    learning_rate_end: 8.0e-06
+    learning_rate_warmup_steps: 170
+    learning_rate_decay_steps: 25600
+    lr_cosine_power: 0.80
+    critic_lr_scale: 1.28
+    optimizer_betas: [0.9, 0.99]
+    gamma_ramp:
+      start_iteration: 12800
+      end_iteration: 25600
+    temp_target_entropy_anneal:
+      start: 5632
+      end: 22016
+    c51_per:
+      alpha_anneal_steps: 8960
+      beta_anneal_steps: 25600
+    residual_action_acc_ramp:
+      start: 19200
+      end: 25600
+    vector_c51:
+      per_channel_weights: [1.35, 1.0, 1.0, 1.0]
+
+training:
+  log_dir: runs/lafan862_fast16g_16m_base_s42

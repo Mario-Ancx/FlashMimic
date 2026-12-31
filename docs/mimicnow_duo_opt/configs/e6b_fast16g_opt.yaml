@@ -1,0 +1,34 @@
+# Experiment E6b: High-Throughput 16 GB Recipe + Late Long-Tail Forward Screening & Carried-State Branching
+# Identical 8-min compute budget & backbone to E6a; activates deterministic full-library screening
+# and pre-failure carried-state resets ONLY in the final 45% long-tail convergence phase.
+base_config: /home/ancx/mimic/experiments_log/configs/e6a_fast16g_base.yaml
+
+flashmimic:
+  variant: g1_rtx5070ti_fast16g_opt
+  sampler_thompson_sampling: false
+  carried_state:
+    enabled: true
+    segment_frames: 50
+    cache_slots: 16384
+    carried_prob: 0.35
+    branch_pool_size: 2048
+    branch_prob: 0.18
+    frame0_prob: 0.10
+    restore_prev_action: true
+    start_frac: 0.55
+  forward_screening:
+    enabled: true
+    start_frac: 0.55
+    interval_frac: 0.15
+    shard_size: 0
+    batch_size: 1024
+    max_steps_per_clip: 1000
+    risk_threshold: 0.65
+    branch_lookback: 60
+    branch_offsets: [15, 30, 45]
+    fail_boost: 10.0
+    risk_boost: 2.0
+    seed_boundary_cache: true
+
+training:
+  log_dir: runs/lafan862_fast16g_opt_s42

@@ -1,0 +1,33 @@
+# Ablation E5: Zero-early-TS-noise + Late Zero-Sync Screening + Clean Carried-State & Pre-Failure Branch Pool
+# Tests exact E0 backbone with ONLY late-stage deterministic failure screening + carried-state recovery.
+base_config: g1_rtx5070ti_16gb_base.yaml
+
+flashmimic:
+  variant: g1_rtx5070ti_16gb_e5_screen_carried_nots
+  sampler_thompson_sampling: false
+  carried_state:
+    enabled: true
+    segment_frames: 50
+    cache_slots: 16384
+    carried_prob: 0.35
+    branch_pool_size: 2048
+    branch_prob: 0.15
+    frame0_prob: 0.10
+    restore_prev_action: true
+    start_frac: 0.55
+  forward_screening:
+    enabled: true
+    start_frac: 0.55
+    interval_frac: 0.18
+    shard_size: 0
+    batch_size: 1024
+    max_steps_per_clip: 1000
+    risk_threshold: 0.70
+    branch_lookback: 60
+    branch_offsets: [15, 30, 45]
+    fail_boost: 8.0
+    risk_boost: 1.5
+    seed_boundary_cache: true
+
+training:
+  log_dir: runs/lafan862_e5_screen_carried_nots_s42
