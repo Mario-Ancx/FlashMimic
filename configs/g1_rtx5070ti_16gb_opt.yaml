@@ -1,0 +1,43 @@
+# FlashMimic — Unitree G1 29-DoF 16 GB Optimized Preset (Verified v2: Late Long-Tail Screening + Carried-State)
+# Inherits configs/g1_rtx5070ti_fast16g_base.yaml with matched 8-min compute budget & 7.82 GiB VRAM envelope.
+# Empirically validated on RTX 5070 Ti / LAFAN1-862:
+#   - Cuts residual failures by -21.82% (55 -> 43 fails, 93.62% -> 95.01%) at +0.008 GiB VRAM & ~1.7% wall overhead
+#   - Improves local tracking error (32.72 -> 31.25 mm all-clips; 27.88 -> 27.67 mm paired common)
+# Design choices grounded in controlled ablations (E1-E6):
+#   - Late-gated (start_frac=0.55) zero-host-sync MJWarp forward physics screening (~2.7 s / 862 clips)
+#   - Phase-aligned GPU Carried-State Boundary Cache C + Pre-Failure Branch Pool B (start_frac=0.55, cleared per round)
+#   - Early Beta TS (from t=0) and 24-pair clearance barrier disabled by default (early variance tax / MFRL neutrality)
+
+base_config: g1_rtx5070ti_fast16g_base.yaml
+
+flashmimic:
+  variant: g1_rtx5070ti_16gb_opt
+  sampler_thompson_sampling: false
+  carried_state:
+    enabled: true
+    segment_frames: 50
+    cache_slots: 16384
+    carried_prob: 0.35
+    branch_pool_size: 2048
+    branch_prob: 0.18
+    frame0_prob: 0.10
+    restore_prev_action: true
+    start_frac: 0.55
+  forward_screening:
+    enabled: true
+    start_frac: 0.55
+    interval_frac: 0.15
+    shard_size: 0
+    batch_size: 1024
+    max_steps_per_clip: 1000
+    risk_threshold: 0.65
+    branch_lookback: 60
+    branch_offsets: [15, 30, 45]
+    fail_boost: 10.0
+    risk_boost: 2.0
+    seed_boundary_cache: true
+  clearance_barrier:
+    enabled: false
+
+training:
+  log_dir: runs/g1_rtx5070ti_16gb_opt

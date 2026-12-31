@@ -1,0 +1,46 @@
+# FlashMimic — Unitree G1 29-DoF Flagship Full-Corpus Optimized Preset (H200 / 129k BONES-SEED)
+# Inherits configs/g1_default.yaml, adding verified v2 MimicNow + MimicDuo long-tail coverage mechanisms:
+#   - Late-gated (start_frac=0.55) sharded zero-host-sync MJWarp Forward Physics Screening
+#     (4,096 clips/shard + all persistent failures, batch_size=1024)
+#   - Phase-aligned GPU Carried-State Boundary Cache (131,072 slots) + Pre-Failure Branch Pool (8,192 states)
+#     gated to start_frac=0.55 and cleared before each screening round to avoid stale-state replay
+#   - Early Beta Thompson Sampling and soft clearance barrier kept opt-in (off by default per MFRL ablations;
+#     enable `clearance_barrier.enabled: true` with single-min-leg 2.5 cm margin if porting to learned-dynamics BPTT)
+
+base_config: g1_default.yaml
+
+flashmimic:
+  variant: g1_mimicnow_opt
+  sampler_fail_decay: 0.996
+  sampler_thompson_sampling: false
+  carried_state:
+    enabled: true
+    segment_frames: 50
+    cache_slots: 131072
+    carried_prob: 0.35
+    branch_pool_size: 8192
+    branch_prob: 0.18
+    frame0_prob: 0.10
+    restore_prev_action: true
+    start_frac: 0.55
+  forward_screening:
+    enabled: true
+    start_frac: 0.55
+    interval_frac: 0.12
+    shard_size: 4096
+    batch_size: 1024
+    max_steps_per_clip: 1000
+    risk_threshold: 0.65
+    branch_lookback: 60
+    branch_offsets: [15, 30, 45]
+    fail_boost: 10.0
+    risk_boost: 2.0
+    seed_boundary_cache: true
+  clearance_barrier:
+    enabled: false
+    leg_margin: 0.025
+    leg_weight: 0.20
+    survival_beta: 0.0
+
+training:
+  log_dir: runs/g1_mimicnow_opt

@@ -290,6 +290,19 @@ def _make_cli_progress_callbacks(
         ep_len = row.get("mean_episode_length")
         ep_str = f"{float(ep_len):.1f}" if ep_len is not None else "n/a"
         vram_str = f"{vram_gib:.2f}/{vram_peak_gib:.2f}GiB" if vram_gib is not None and vram_peak_gib is not None else "n/a"
+        extra = ""
+        scr = row.get("screening")
+        if isinstance(scr, dict):
+            extra += (
+                f" scr=r{scr.get('round')}:{scr.get('failed_clips')}f/{scr.get('risky_clips')}r"
+                f"({scr.get('screen_wall_s')}s)"
+            )
+        cs = row.get("carried_state")
+        if isinstance(cs, dict):
+            extra += (
+                f" cs=hit:{cs.get('carried_boundary_hits')}/br:{cs.get('carried_branch_hits')}"
+                f"/occ:{cs.get('carried_cache_occupied')}"
+            )
         print(
             f"[flashmimic-train] t={float(row.get('pure_train_elapsed_s', 0.0)):.1f}s "
             f"prog={100.0 * float(row.get('progress', 0.0)):.2f}% "
@@ -300,7 +313,7 @@ def _make_cli_progress_callbacks(
             f"ep_len={ep_str} "
             f"skips={int(row.get('actor_skip_streak', 0))}/{int(row.get('actor_skipped_total', 0))} "
             f"active_clips={row.get('active_clips')} "
-            f"vram={vram_str}",
+            f"vram={vram_str}{extra}",
             flush=True,
         )
 

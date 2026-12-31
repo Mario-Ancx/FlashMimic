@@ -26,7 +26,9 @@ ALLOWED_FLASHMIMIC_KEYS = frozenset({
     "control_delay_ramp", "wrist_load_dr", "sampler", "source_core_index",
     "source_core_sha256", "source_schedule_mode", "crit_rewind_range",
     "sampler_fail_prior", "sampler_visit_prior", "sampler_fail_mix", "sampler_base_rewind",
-    "sampler_fail_decay", "allow_uniform_fallback",
+    "sampler_fail_decay", "sampler_thompson_sampling", "sampler_thompson_pool_k",
+    "sampler_thompson_pseudo_success", "allow_uniform_fallback",
+    "carried_state", "clearance_barrier", "forward_screening",
     "clip_blacklist_path", "clip_blacklist_sha256", "exclude_clip_ids", "exclude_source_clip_ids", "expected_active_clips", "data_root",
     "mjwarp_nconmax", "mjwarp_njmax", "terrain_enabled", "terrain_prob_knots",
     "terrain_prob_start", "terrain_prob_end", "terrain_ramp_frac", "terrain_box_slots",
@@ -103,7 +105,8 @@ ALLOWED_ENV_KEYS = frozenset({
     "terrain_slip_force_n", "terrain_slip_vel_mps", "terrain_slip_streak_steps",
     "terrain_dz_limit", "terrain_min_pelvis_height",
     "acceleration_gate", "physics_feasible_dr", "excitation_sampling",
-    "upper_body_lead", "hardware_dr",
+    "upper_body_lead", "hardware_dr", "carried_state", "clearance_barrier",
+    "forward_screening",
 })
 
 ALLOWED_ACTION_JOINT_POS_KEYS = frozenset({

@@ -2067,6 +2067,9 @@ def _build_verified_sampler(
         ("sampler_fail_mix", "fail_mix"),
         ("sampler_base_rewind", "base_rewind"),
         ("sampler_fail_decay", "fail_decay"),
+        ("sampler_thompson_sampling", "thompson_sampling"),
+        ("sampler_thompson_pool_k", "thompson_pool_k"),
+        ("sampler_thompson_pseudo_success", "thompson_pseudo_success"),
     ):
         if fm_meta.get(fm_k) is not None:
             sampler_kw[kw_k] = fm_meta[fm_k]
@@ -2466,6 +2469,7 @@ class TrainingRunner:
         self._world_factory = world_factory
         self._agent_factory = agent_factory
         self._closer: Callable[[], None] | None = None
+        self._screener: Any = None
         self._clock_fn = clock_fn
         self._sync_fn = sync_fn
         self.prefill_to_learning_starts = _req_strict_bool("prefill_to_learning_starts", prefill_to_learning_starts)
@@ -2480,6 +2484,9 @@ class TrainingRunner:
         self._on_swa_snapshot = on_swa_snapshot
 
     def close(self) -> None:
+        if self._screener is not None:
+            sc, self._screener = self._screener, None
+            sc.close()
         if self._closer is not None:
             closer, self._closer = self._closer, None
             closer()
@@ -2715,6 +2722,24 @@ class TrainingRunner:
         ) and max_env_steps is None
         stall_on_env = max_env_steps is not None and not stall_on_updates
 
+        # Optional periodic deterministic forward physics screening (MimicDuo / MimicNow).
+        fm_cfg = self.resolved.raw_config.get("flashmimic") or {}
+        env_cfg_raw = self.resolved.raw_config.get("env") or {}
+        from .screening import ForwardPhysicsScreener, parse_forward_screening_config
+
+        screen_cfg = parse_forward_screening_config(
+            fm_cfg.get("forward_screening")
+            if fm_cfg.get("forward_screening") is not None
+            else env_cfg_raw.get("forward_screening")
+        )
+        screener: ForwardPhysicsScreener | None = (
+            ForwardPhysicsScreener(world, screen_cfg)
+            if (screen_cfg is not None and hasattr(world, "_mj_model_cpu") and hasattr(world, "ends"))
+            else None
+        )
+        self._screener = screener
+        last_screen_summary: dict[str, Any] | None = None
+
         while True:
             elapsed = max(0.0, float(self._clock_fn()) - t0)
             win_updates = int(getattr(agent, "updates", 0)) - u0
@@ -2730,8 +2755,14 @@ class TrainingRunner:
                 break
 
             cur_state = self.scheduler.apply(progress, world=world)
+            cs_cache_loop = getattr(world, "carried_state_cache", None)
+            if cs_cache_loop is not None:
+                cs_cache_loop.set_progress(progress)
             if use_wc_sched:
                 agent.set_wall_clock_progress(progress, total_updates=wc_total_u)
+            if screener is not None and screener.should_screen(progress):
+                self._sync()
+                last_screen_summary = screener.run_round(agent, progress)
             # Clamp final step updates_per_env_step and env_steps_per_update on odd budgets.
             orig_upes = getattr(agent, "updates_per_env_step", None)
             orig_k = getattr(agent, "env_steps_per_update", None)
@@ -2841,6 +2872,11 @@ class TrainingRunner:
                     "excluded_clips": excluded_clips,
                     "live_verified": live_obs,
                 }
+                if last_screen_summary is not None:
+                    row["screening"] = last_screen_summary
+                cs_cache = getattr(world, "carried_state_cache", None)
+                if cs_cache is not None:
+                    row["carried_state"] = cs_cache.snapshot_stats()
                 if learner is not None and hasattr(learner, "actor_skip_stats"):
                     s_streak, s_total = learner.actor_skip_stats()
                     row["actor_skip_streak"], row["actor_skipped_total"] = int(s_streak), int(s_total)

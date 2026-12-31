@@ -551,6 +551,68 @@ def pack_store(path, store_dir, manifest_path, *, spec: RobotSpec = G1, create=F
     return data, ends
 
 
+try:
+    import warp as _wp
+except ImportError:  # pragma: no cover - CPU-only environments
+    _wp = None  # type: ignore[assignment]
+
+
+if _wp is not None:
+    @_wp.func
+    def _sample_gamma_mt(alpha: float, state: _wp.uint32) -> float:
+        """Exact Marsaglia-Tsang Gamma(alpha, 1) draw with alpha < 1 boost (bounded iterations)."""
+        boost = float(1.0)
+        a = alpha
+        if a < 1.0:
+            u = _wp.max(_wp.randf(state, 0.0, 1.0), 1.0e-7)
+            boost = _wp.pow(u, 1.0 / _wp.max(a, 1.0e-3))
+            a = a + 1.0
+        d = a - 0.33333334
+        c = 1.0 / _wp.sqrt(9.0 * d)
+        out = d
+        for _ in range(16):
+            u1 = _wp.max(_wp.randf(state, 0.0, 1.0), 1.0e-7)
+            u2 = _wp.randf(state, 0.0, 1.0)
+            z = _wp.sqrt(-2.0 * _wp.log(u1)) * _wp.cos(6.28318530718 * u2)
+            v_root = 1.0 + c * z
+            if v_root > 0.0:
+                v = v_root * v_root * v_root
+                u = _wp.max(_wp.randf(state, 0.0, 1.0), 1.0e-7)
+                z2 = z * z
+                if u < 1.0 - 0.0331 * z2 * z2 or _wp.log(u) < 0.5 * z2 + d * (1.0 - v + _wp.log(v)):
+                    out = d * v
+                    break
+        return _wp.max(out * boost, 1.0e-7)
+
+    @_wp.kernel
+    def _sample_beta_thompson_kernel(
+        fail: _wp.array(dtype=float),
+        visit: _wp.array(dtype=float),
+        screen_boost: _wp.array(dtype=float),
+        pooled_p: _wp.array(dtype=float),
+        rng_step: _wp.array(dtype=int),
+        out_rate: _wp.array(dtype=float),
+        fail_prior: float,
+        visit_prior: float,
+        pseudo_success: float,
+        seed: int,
+    ):
+        i = _wp.tid()
+        step = rng_step[0]
+        if i == 0:
+            rng_step[0] = step + 1
+        p_bar = pooled_p[0]
+        f_b = _wp.max(fail[i] - fail_prior, 0.0) + screen_boost[i]
+        n_b = _wp.max(visit[i] - visit_prior, 0.0)
+        a = _wp.max(f_b + p_bar, 1.0e-3)
+        b = _wp.max(_wp.max(n_b + pseudo_success - f_b, 0.0) + (1.0 - p_bar), 1.0e-3)
+        st_a = _wp.rand_init(seed ^ 0x5B37A1, i * 2 + step * 1315423911)
+        st_b = _wp.rand_init(seed ^ 0x2F9C63, i * 2 + 1 + step * 2654435761)
+        ga = _sample_gamma_mt(a, st_a)
+        gb = _sample_gamma_mt(b, st_b)
+        out_rate[i] = ga / _wp.max(ga + gb, 1.0e-7)
+
+
 class Sampling:
     """50-frame failure bins, mixed 1:1 with inverse sqrt coverage, 24-step refresh."""
 
@@ -566,6 +628,9 @@ class Sampling:
         visit_prior=1.0,
         base_rewind=200,
         fail_decay=1.0,
+        thompson_sampling=False,
+        thompson_pool_k=0,
+        thompson_pseudo_success=1.0,
     ):
         import torch
 
@@ -595,10 +660,24 @@ class Sampling:
             or not (0.0 < float(fail_decay) <= 1.0)
         ):
             raise ValueError(f"invalid fail_decay: {fail_decay!r}")
+        if not isinstance(thompson_sampling, bool):
+            raise ValueError(f"invalid thompson_sampling: {thompson_sampling!r}")
+        if isinstance(thompson_pool_k, bool) or not isinstance(thompson_pool_k, int) or thompson_pool_k < 0:
+            raise ValueError(f"invalid thompson_pool_k: {thompson_pool_k!r}")
+        if (
+            isinstance(thompson_pseudo_success, bool)
+            or not isinstance(thompson_pseudo_success, (int, float))
+            or not math.isfinite(float(thompson_pseudo_success))
+            or float(thompson_pseudo_success) < 0.0
+        ):
+            raise ValueError(f"invalid thompson_pseudo_success: {thompson_pseudo_success!r}")
         self.fail_prior = float(fail_prior)
         self.visit_prior = float(visit_prior)
         self.base_rewind = int(base_rewind)
         self.fail_decay = float(fail_decay)
+        self.thompson_sampling = bool(thompson_sampling)
+        self.thompson_pool_k = int(thompson_pool_k)
+        self.thompson_pseudo_success = float(thompson_pseudo_success)
         self._exc_schedule: tuple[torch.Tensor, torch.Tensor, float, float, float, float] | None = None
         self._exc_last_alpha: float | None = None
 
@@ -671,12 +750,21 @@ class Sampling:
             raise ValueError("all clips excluded from Sampling")
         self.balance = weight / total_w
         self.cdf = torch.empty_like(self.fail)
+        self.screen_boost = torch.zeros_like(self.fail)
+        self._ts_pooled_p = torch.full((1,), 0.05, dtype=torch.float32, device=self.device)
+        self._ts_rng_step = torch.zeros(1, dtype=torch.int32, device=self.device)
+        self._ts_rate_buf = torch.empty_like(self.fail)
+        self._ts_use_warp = _wp is not None and self.device.type == "cuda"
+        if self._ts_use_warp and getattr(getattr(getattr(_wp, "_src", None), "context", None), "runtime", None) is None:
+            _wp.init()
         self.reset()
 
     def reset(self):
         self.steps = 0
         self.fail.fill_(self.fail_prior)
         self.visit.fill_(self.visit_prior)
+        self.screen_boost.zero_()
+        self._ts_rng_step.zero_()
         if self._exc_schedule is not None:
             self._exc_last_alpha = None
             self._update_excitation_balance(0.0)
@@ -749,6 +837,47 @@ class Sampling:
             self.visit.scatter_add_(0, b, m / self.sizes[b])
             self.fail.scatter_add_(0, b, (failed & mask).float())
 
+    def inject_screening_results(
+        self,
+        *,
+        fail_frames: Sequence[int] = (),
+        risk_frames: Sequence[int] = (),
+        risk_scores: Sequence[float] = (),
+        fail_boost: float = 6.0,
+        risk_boost: float = 2.0,
+    ) -> None:
+        """Inject deterministic screening failures & near-failures into bin priorities (outside CUDA graph)."""
+        import torch
+
+        self.screen_boost.mul_(0.5)
+        if fail_frames:
+            ff = torch.as_tensor(list(fail_frames), dtype=torch.long, device=self.device)
+            fb = self.bin(ff)
+            # Also boost the preceding 1s segment (MimicNow Sec. IV-A) so resets cover pre-fall lead-in.
+            fb_prev = (fb - 1).clamp_min(0)
+            same_clip = self.ids[fb_prev] == self.ids[fb]
+            self.screen_boost.scatter_add_(0, fb, torch.full_like(fb, float(fail_boost), dtype=torch.float32))
+            if same_clip.any():
+                self.screen_boost.scatter_add_(
+                    0,
+                    fb_prev[same_clip],
+                    torch.full_like(fb_prev[same_clip], 0.5 * float(fail_boost), dtype=torch.float32),
+                )
+            if not self.thompson_sampling:
+                self.fail.scatter_add_(0, fb, torch.full_like(fb, float(fail_boost), dtype=torch.float32))
+        if risk_frames:
+            rf = torch.as_tensor(list(risk_frames), dtype=torch.long, device=self.device)
+            rb = self.bin(rf)
+            if risk_scores and len(risk_scores) == len(risk_frames):
+                rs = torch.as_tensor(list(risk_scores), dtype=torch.float32, device=self.device).clamp(0.5, 3.0)
+                vals = rs * float(risk_boost)
+            else:
+                vals = torch.full_like(rb, float(risk_boost), dtype=torch.float32)
+            self.screen_boost.scatter_add_(0, rb, vals)
+            if not self.thompson_sampling:
+                self.fail.scatter_add_(0, rb, vals)
+        self.refresh()
+
     def refresh(self):
         import torch
 
@@ -756,9 +885,53 @@ class Sampling:
             d = self.fail_decay
             self.fail.sub_(self.fail_prior).mul_(d).add_(self.fail_prior)
             self.visit.sub_(self.visit_prior).mul_(d).add_(self.visit_prior)
-        rate = (self.fail / self.visit).double()
-        rate = torch.minimum(rate, rate.mean() * 200.0)
-        w = (0.9 * rate / rate.sum() + 0.1 / len(rate)) * self.weights
+            if self.thompson_sampling:
+                self.screen_boost.mul_(d)
+        if self.thompson_sampling:
+            f_eff = (self.fail - self.fail_prior).clamp_min(0.0) + self.screen_boost
+            n_eff = (self.visit - self.visit_prior).clamp_min(0.0)
+            p_bar = (f_eff.sum() / n_eff.sum().clamp_min(1.0e-6)).clamp(1.0e-4, 1.0 - 1.0e-4)
+            self._ts_pooled_p[0] = p_bar
+            if self._ts_use_warp:
+                _wp.launch(
+                    _sample_beta_thompson_kernel,
+                    len(self.fail),
+                    inputs=[
+                        _wp.from_torch(self.fail),
+                        _wp.from_torch(self.visit),
+                        _wp.from_torch(self.screen_boost),
+                        _wp.from_torch(self._ts_pooled_p),
+                        _wp.from_torch(self._ts_rng_step),
+                        _wp.from_torch(self._ts_rate_buf),
+                        float(self.fail_prior),
+                        float(self.visit_prior),
+                        float(self.thompson_pseudo_success),
+                        147009,
+                    ],
+                )
+                rate = self._ts_rate_buf.double()
+            else:
+                a = (f_eff + p_bar).clamp_min(1.0e-3)
+                b = ((n_eff + self.thompson_pseudo_success - f_eff).clamp_min(0.0) + (1.0 - p_bar)).clamp_min(
+                    1.0e-3
+                )
+                rate = torch.distributions.Beta(a, b).sample().double()
+            if self.thompson_pool_k > 0 and self.thompson_pool_k < len(rate):
+                # MimicNow Sec. IV-A active review pool: top-K Beta draws receive focused weight,
+                # mixed with a 10% floor across all bins so remaining clips never degrade.
+                masked_rate = torch.where(self.weights > 0.0, rate, torch.full_like(rate, -1.0))
+                k_eff = min(int(self.thompson_pool_k), len(rate))
+                top_idx = torch.topk(masked_rate, k=k_eff, sorted=False).indices
+                pool = torch.zeros_like(rate)
+                pool.scatter_(0, top_idx, 1.0)
+                w = (0.9 * pool / pool.sum().clamp_min(1.0) + 0.1 / len(rate)) * self.weights
+            else:
+                rate = torch.minimum(rate, rate.mean() * 200.0)
+                w = (0.9 * rate / rate.sum().clamp_min(1.0e-12) + 0.1 / len(rate)) * self.weights
+        else:
+            rate = (self.fail / self.visit).double()
+            rate = torch.minimum(rate, rate.mean() * 200.0)
+            w = (0.9 * rate / rate.sum() + 0.1 / len(rate)) * self.weights
         fm = self.fail_mix
         self.cdf.copy_((fm * (w / w.sum()) + (1.0 - fm) * self.balance).cumsum(0))
         if self._last_valid_bin is not None:
@@ -817,6 +990,9 @@ class PrototypeCriticalSampling(Sampling):
         visit_prior=1.0,
         base_rewind=200,
         fail_decay=1.0,
+        thompson_sampling=False,
+        thompson_pool_k=0,
+        thompson_pseudo_success=1.0,
     ):
         import torch
 
@@ -861,6 +1037,9 @@ class PrototypeCriticalSampling(Sampling):
             visit_prior=visit_prior,
             base_rewind=base_rewind,
             fail_decay=fail_decay,
+            thompson_sampling=thompson_sampling,
+            thompson_pool_k=thompson_pool_k,
+            thompson_pseudo_success=thompson_pseudo_success,
         )
         self.core_clips = torch.as_tensor(self._core_list, dtype=torch.long, device=self.device)
         self.clip_lengths = torch.as_tensor(self._lengths_arr, dtype=torch.long, device=self.device)
@@ -888,6 +1067,32 @@ class PrototypeCriticalSampling(Sampling):
         super().observe(frame, failed, mask=mask)
         hit = failed if mask is None else (failed & mask)
         self.critical.copy_(torch.where(hit, frame.int(), self.critical))
+
+    def inject_screening_results(
+        self,
+        *,
+        fail_frames: Sequence[int] = (),
+        risk_frames: Sequence[int] = (),
+        risk_scores: Sequence[float] = (),
+        fail_boost: float = 6.0,
+        risk_boost: float = 2.0,
+    ) -> None:
+        import torch
+
+        super().inject_screening_results(
+            fail_frames=fail_frames,
+            risk_frames=risk_frames,
+            risk_scores=risk_scores,
+            fail_boost=fail_boost,
+            risk_boost=risk_boost,
+        )
+        # Seed a fraction of self.critical slots with newly discovered screening failures!
+        if fail_frames:
+            ff = torch.as_tensor(list(fail_frames), dtype=torch.int32, device=self.device)
+            n_seed = min(self.num_envs // 2, max(len(ff), self.num_envs // 4))
+            if n_seed > 0:
+                idx = torch.arange(n_seed, device=self.device) % len(ff)
+                self.critical[:n_seed].copy_(ff.index_select(0, idx))
 
     def sample(self, n):
         import torch
@@ -970,6 +1175,32 @@ class SourceBalancedCriticalSampling(Sampling):
         super().observe(frame, failed, mask=mask)
         hit = failed if mask is None else (failed & mask)
         self.critical.copy_(torch.where(hit, frame.int(), self.critical))
+
+    def inject_screening_results(
+        self,
+        *,
+        fail_frames: Sequence[int] = (),
+        risk_frames: Sequence[int] = (),
+        risk_scores: Sequence[float] = (),
+        fail_boost: float = 6.0,
+        risk_boost: float = 2.0,
+    ) -> None:
+        import torch
+
+        super().inject_screening_results(
+            fail_frames=fail_frames,
+            risk_frames=risk_frames,
+            risk_scores=risk_scores,
+            fail_boost=fail_boost,
+            risk_boost=risk_boost,
+        )
+        # Seed a fraction of self.critical slots with newly discovered screening failures!
+        if fail_frames:
+            ff = torch.as_tensor(list(fail_frames), dtype=torch.int32, device=self.device)
+            n_seed = min(self.num_envs // 2, max(len(ff), self.num_envs // 4))
+            if n_seed > 0:
+                idx = torch.arange(n_seed, device=self.device) % len(ff)
+                self.critical[:n_seed].copy_(ff.index_select(0, idx))
 
     def sample(self, n):
         import torch
@@ -1115,6 +1346,51 @@ class FlatTerrainMixedSampling:
     def refresh(self):
         self.flat_sampler.refresh()
         self.terrain_sampler.refresh()
+
+    def inject_screening_results(
+        self,
+        fail_frames,
+        risk_frames=None,
+        risk_scores=None,
+        *,
+        fail_boost: float = 6.0,
+        risk_boost: float = 2.0,
+    ) -> dict[str, int]:
+        """Route mixed-corpus screening hits to flat_sampler and terrain_sampler cleanly."""
+        ff = [int(x) for x in fail_frames] if fail_frames is not None else []
+        rf = [int(x) for x in risk_frames] if risk_frames is not None else []
+        rs = [float(x) for x in risk_scores] if risk_scores is not None else [1.0] * len(rf)
+        ft = int(self.flat_total_frames)
+        flat_ff = [f for f in ff if f < ft]
+        terr_ff = [f - ft for f in ff if f >= ft]
+        flat_rf, flat_rs, terr_rf, terr_rs = [], [], [], []
+        for f, s in zip(rf, rs):
+            if f < ft:
+                flat_rf.append(f)
+                flat_rs.append(s)
+            else:
+                terr_rf.append(f - ft)
+                terr_rs.append(s)
+        out_f = self.flat_sampler.inject_screening_results(
+            fail_frames=flat_ff,
+            risk_frames=flat_rf,
+            risk_scores=flat_rs,
+            fail_boost=fail_boost,
+            risk_boost=risk_boost,
+        ) or {}
+        out_t = self.terrain_sampler.inject_screening_results(
+            fail_frames=terr_ff,
+            risk_frames=terr_rf,
+            risk_scores=terr_rs,
+            fail_boost=fail_boost,
+            risk_boost=risk_boost,
+        ) or {}
+        return {
+            "failed_bins": int(out_f.get("failed_bins", 0)) + int(out_t.get("failed_bins", 0)),
+            "risky_bins": int(out_f.get("risky_bins", 0)) + int(out_t.get("risky_bins", 0)),
+            "flat_failed_bins": int(out_f.get("failed_bins", 0)),
+            "terrain_failed_bins": int(out_t.get("failed_bins", 0)),
+        }
 
     def sample(self, n):
         import torch

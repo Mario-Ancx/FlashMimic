@@ -602,6 +602,11 @@ class Engine:
             if getattr(self, "_ref_refresh_args", None) is not None:
                 self._ref_refresh_args = None
                 self.ref_win = self.ref_win_base = self.ref_win_clip = self.clip_starts = None
+            if getattr(self, "carried_state_cache", None) is not None:
+                self.carried_state_cache._rec_args = None
+                self.carried_state_cache._rst_args = None
+            if getattr(self, "clearance_barrier", None) is not None:
+                self.clearance_barrier._wp_args = None
             handle = getattr(self, "_ref_uva_handle", None)
             if handle is not None:
                 if (
@@ -937,16 +942,18 @@ class TrainingEngine(Engine):
             from .acceleration_gate import init_engine_acceleration_gate
             from .dynamic_physics import init_engine_dynamic_physics
 
+            self._mj_model_cpu = m
+            self._drive_cpu = np.asarray(drive, dtype=np.float64).copy()
             self.acc_gate_cfg, self._acc_gate_layout, self.acc_gate = init_engine_acceleration_gate(
                 env_cfg, m, self.spec, n, self.device
             )
             self.acc_gate_enabled = self.acc_gate_cfg is not None
+            fm_meta = cfg.get("flashmimic") or {}
             if sampler is not None:
                 self.sampler = sampler
             else:
                 from .motion import load_clip_blacklist
 
-                fm_meta = cfg.get("flashmimic") or {}
                 excl = set(int(c) for c in (motion_params.get("exclude_clip_ids") or fm_meta.get("exclude_clip_ids") or ()))
                 bl_path = motion_params.get("clip_blacklist_path") or fm_meta.get("clip_blacklist_path")
                 if bl_path:
@@ -962,6 +969,9 @@ class TrainingEngine(Engine):
                     ("sampler_fail_mix", "fail_mix"),
                     ("sampler_base_rewind", "base_rewind"),
                     ("sampler_fail_decay", "fail_decay"),
+                    ("sampler_thompson_sampling", "thompson_sampling"),
+                    ("sampler_thompson_pool_k", "thompson_pool_k"),
+                    ("sampler_thompson_pseudo_success", "thompson_pseudo_success"),
                 ):
                     if fm_meta.get(fm_k) is not None:
                         sampler_kw[kw_k] = fm_meta[fm_k]
@@ -982,6 +992,41 @@ class TrainingEngine(Engine):
                     self.sampler = Sampling(
                         ref, ends, excluded_clips=excl_arg, device=self.device, **sampler_kw
                     )
+            from .carried_state import CarriedStateCache, parse_carried_state_config
+            from .clearance_barrier import ClearanceBarrier, parse_clearance_barrier_config
+
+            cs_cfg = parse_carried_state_config(
+                fm_meta.get("carried_state") if fm_meta.get("carried_state") is not None else env_cfg.get("carried_state")
+            )
+            self.carried_state_cache = (
+                CarriedStateCache(
+                    num_envs=n,
+                    ends=self.ends,
+                    nq=int(m.nq),
+                    nv=int(m.nv),
+                    dof=spec.dof,
+                    cfg=cs_cfg,
+                    device=self.device,
+                    seed=self.seed,
+                )
+                if cs_cfg is not None
+                else None
+            )
+            cb_cfg = parse_clearance_barrier_config(
+                fm_meta.get("clearance_barrier")
+                if fm_meta.get("clearance_barrier") is not None
+                else env_cfg.get("clearance_barrier")
+            )
+            self.clearance_barrier = (
+                ClearanceBarrier(
+                    m,
+                    cb_cfg,
+                    device=self.device,
+                    root_z_err=float(spec.root_z_error),
+                )
+                if cb_cfg is not None
+                else None
+            )
             init_engine_dynamic_physics(self, env_cfg, m)
             sup_names = env_cfg["observations"]["critic"]["terms"]["body_support"]["params"]["body_names"]
             terr_range = (self.terrain.geom_start, self.terrain.geom_end) if self.terrain is not None else (-1, -1)
@@ -1031,6 +1076,10 @@ class TrainingEngine(Engine):
             self.prev_critic, self.terminal_critic = torch.zeros_like(self.critic), torch.empty_like(self.critic)
             if self.fast_env:
                 self._init_fast_args()
+            if self.carried_state_cache is not None:
+                self.carried_state_cache.bind_engine(self)
+            if self.clearance_barrier is not None:
+                self.clearance_barrier.bind_engine(self)
             if self.hardware_dr is not None:
                 self.hardware_dr.bind_training(self)
             self.reset()
@@ -1116,6 +1165,12 @@ class TrainingEngine(Engine):
         from . import fast_env
 
         self.transition(initial, skip_obs=1)
+        if initial == 2 and getattr(self, "carried_state_cache", None) is not None:
+            self.carried_state_cache.apply_resets(self)
+            if self.terrain is not None:
+                self.terrain.apply_for_clips(self.clip, self.done)
+            if self.physics_dr_ctrl is not None:
+                self.physics_dr_ctrl.apply(self)
         if self._ref_refresh_args is not None:
             wp.launch(
                 fast_env.refresh_gpu_ref_window, (self.n, 32),
@@ -1171,9 +1226,13 @@ class TrainingEngine(Engine):
             self.timeout.zero_()
             self.error.zero_()
             self.sampler.reset()
+            if getattr(self, "carried_state_cache", None) is not None:
+                self.carried_state_cache.reset()
             c, f = self.sampler.sample(self.n)
             self.clip.copy_(c)
             self.frame.copy_(f)
+            if getattr(self, "carried_state_cache", None) is not None:
+                self.carried_state_cache.init_lineage_from_frames(self.clip, self.frame)
             if self.hardware_dr is not None:
                 self.hardware_dr.maybe_sample_settle(self.clip, self.frame, None)
             if self.physics_dr_ctrl is not None:
@@ -1515,11 +1574,15 @@ class TrainingEngine(Engine):
             if self.use_terrain_ground_z and self.terrain is not None:
                 self.terrain.update_ground_z_5pt(self._wp_ref, self.old_frame, self.ids, self.pos)
             self._fast_rewards()
+            if getattr(self, "clearance_barrier", None) is not None:
+                self.clearance_barrier.apply(self)
             if self.hardware_dr is not None:
                 self.hardware_dr.apply_post_reward(self.old_frame)
             failed = self.flags[:, 0].bool()
             self.timeout.copy_(self.flags[:, 2].bool() & ~failed)
             self.done.copy_(failed | self.timeout)
+            if getattr(self, "carried_state_cache", None) is not None:
+                self.carried_state_cache.record_boundaries(self)
             self.sampler.observe(self.old_frame, failed)
             if refresh:
                 self.sampler.refresh()
@@ -1597,11 +1660,17 @@ class TrainingEngine(Engine):
             mw.com_pos(self.m, self.d)
             mw.com_vel(self.m, self.d)
         self.rewards(old_frame)
+        if getattr(self, "clearance_barrier", None) is not None:
+            self.old_frame.copy_(old_frame)
+            self.clearance_barrier.apply(self)
         if self.hardware_dr is not None:
             self.hardware_dr.apply_post_reward(old_frame)
         failed = self.flags[:, 0].bool()
         self.timeout.copy_(self.flags[:, 2].bool() & ~failed)
         self.done.copy_(failed | self.timeout)
+        if getattr(self, "carried_state_cache", None) is not None:
+            self.old_frame.copy_(old_frame)
+            self.carried_state_cache.record_boundaries(self)
         self.sampler.observe(old_frame, failed)
         if refresh:
             self.sampler.refresh()
@@ -1617,7 +1686,26 @@ class TrainingEngine(Engine):
         if self.terrain is not None:
             self.terrain.reset_slip_streak(self.done)
             self.terrain.apply_for_clips(self.clip, self.done)
-        self.transition(2)
+        if getattr(self, "carried_state_cache", None) is not None:
+            from . import fast_env
+
+            self.transition(2, skip_obs=1)
+            self.carried_state_cache.apply_resets(self)
+            if self.physics_dr_ctrl is not None:
+                self.physics_dr_ctrl.apply(self)
+            order = self.control[5]
+            wp.launch(
+                fast_env.build_obs_2d,
+                (self.n, 32),
+                inputs=[self._wp_ref, *map(wp.from_torch, [
+                    self.ends, self.clip, self.frame, order, self.q, self.v,
+                    self.default, self.act, self.obs, self.flags, self.future_offsets, self.obs_rng,
+                ])] + [self.spec.dof, int(self.train), 2, self.seed],
+            )
+            if self.hardware_dr is not None:
+                self.hardware_dr.on_after_obs(2, self.done)
+        else:
+            self.transition(2)
         self._reset_delay(self.done)
         mw.kinematics(self.m, self.d)
         if self.terrain is not None:
