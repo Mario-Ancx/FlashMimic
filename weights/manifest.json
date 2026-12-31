@@ -1,12 +1,15 @@
 {
   "schema": "flashmimic.weights-manifest.v1",
   "release_tag": "v0.2.0",
-  "status": "staged_pre_release",
-  "scope_note": "Pretrained model checkpoints are NOT included in this initial release and will be published separately in a future release. Use the complete Zero-to-One data preparation and training pipeline (`docs/DATA_PREPARATION.md` and `docs/TRAINING_AND_EVAL.md`) to train policies from scratch. Reference numbers below match the paper evaluation (https://flashmimic.github.io); per-artifact SHA-256 digests and download URLs will be populated when pretrained weights are published.",
+  "status": "partial",
+  "scope_note": "The simulation-only Unitree G1 H200 1.50 h EMA checkpoint (`flashmimic-g1-default-ema`) is published on Hugging Face (`caozx1110/FlashMimic`, revision `3da313db0cf777fbff5eeea59fbd93b48788b9d6`) with SHA-256 verified Sim2Sim-ready artifacts. Physical Unitree G1 deployment should train with `configs/g1_real.yaml` under an overhead safety hoist. The `+Strong-DR` variants remain `staged_pre_release` (train from scratch via `docs/DATA_PREPARATION.md` and `docs/TRAINING_AND_EVAL.md`).",
   "models": [
     {
       "id": "flashmimic-g1-default-ema",
-      "description": "FlashMimic Unitree G1 29-DoF default policy (1.50 h on 1xH200, EMA weights — default)",
+      "status": "published",
+      "hf_repo": "caozx1110/FlashMimic",
+      "hf_revision": "3da313db0cf777fbff5eeea59fbd93b48788b9d6",
+      "description": "FlashMimic Unitree G1 29-DoF default policy (1.50 h on 1xH200, EMA weights — simulation only)",
       "config": "configs/g1_default.yaml",
       "robot": "g1_29dof",
       "method": "ema",
@@ -22,22 +25,44 @@
       "artifacts": [
         {
           "kind": "pytorch_actor_pack",
-          "filename": "flashmimic_g1_default_ema.pt",
-          "sha256": "TBD_ON_PUBLIC_RELEASE",
-          "url": "TBD",
-          "status": "staged_pre_release"
+          "filename": "actor_ema.pt",
+          "sha256": "ab2dcb5c96392a3826a8f6237932a44b2993bf5f43e9eed7b75501469b3e0ee4",
+          "url": "https://huggingface.co/caozx1110/FlashMimic/resolve/3da313db0cf777fbff5eeea59fbd93b48788b9d6/actor_ema.pt",
+          "status": "published"
         },
         {
           "kind": "onnx_policy",
-          "filename": "flashmimic_g1_default_ema.onnx",
-          "sha256": "TBD_ON_PUBLIC_RELEASE",
-          "url": "TBD",
-          "status": "staged_pre_release"
+          "filename": "exported/policy.onnx",
+          "sha256": "499e65e4630a516997481dd3afba87107ff54f98add0d8b4b2bedd10cc9f6fb5",
+          "url": "https://huggingface.co/caozx1110/FlashMimic/resolve/3da313db0cf777fbff5eeea59fbd93b48788b9d6/exported/policy.onnx",
+          "status": "published"
+        },
+        {
+          "kind": "onnx_policy_with_decoder",
+          "filename": "exported/policy_with_decoder.onnx",
+          "sha256": "4d55009e4286d4078c3a7a737e3fca0521a4e3358ed5f208a0a7d4f537637e0a",
+          "url": "https://huggingface.co/caozx1110/FlashMimic/resolve/3da313db0cf777fbff5eeea59fbd93b48788b9d6/exported/policy_with_decoder.onnx",
+          "status": "published"
+        },
+        {
+          "kind": "deploy_yaml",
+          "filename": "params/deploy.yaml",
+          "sha256": "6e7762cc2394c539bdc97f817274f5c832c7fb3b6e8ea83a1eeecb6bf3cdeb01",
+          "url": "https://huggingface.co/caozx1110/FlashMimic/resolve/3da313db0cf777fbff5eeea59fbd93b48788b9d6/params/deploy.yaml",
+          "status": "published"
+        },
+        {
+          "kind": "deploy_meta_yaml",
+          "filename": "params/deploy_meta.yaml",
+          "sha256": "cfba3721f976d276793c89d3c42dd6e260840584179460d6be2f6207bcbe1644",
+          "url": "https://huggingface.co/caozx1110/FlashMimic/resolve/3da313db0cf777fbff5eeea59fbd93b48788b9d6/params/deploy_meta.yaml",
+          "status": "published"
         }
       ]
     },
     {
       "id": "flashmimic-g1-robust-swa",
+      "status": "staged_pre_release",
       "description": "FlashMimic +Strong-DR Unitree G1 29-DoF policy (1.50 h on 1xH200, SWA weights)",
       "config": "configs/g1_robust.yaml",
       "robot": "g1_29dof",
@@ -66,6 +91,7 @@
     },
     {
       "id": "flashmimic-g1-robust-ema",
+      "status": "staged_pre_release",
       "description": "FlashMimic +Strong-DR Unitree G1 29-DoF policy (1.50 h on 1xH200, EMA weights)",
       "config": "configs/g1_robust.yaml",
       "robot": "g1_29dof",

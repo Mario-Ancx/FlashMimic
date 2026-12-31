@@ -6,7 +6,7 @@ import argparse
 import json
 import sys
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from flashmimic.utils import sha256_file
 
@@ -24,14 +24,35 @@ def _default_manifest() -> Path:
 
 
 def _safe_artifact_dest(out_dir: Path, raw_filename: str) -> Path:
-    if not isinstance(raw_filename, str) or not raw_filename.strip():
+    if not isinstance(raw_filename, str) or not raw_filename.strip() or raw_filename != raw_filename.strip():
         raise ValueError(f"Invalid empty artifact filename: {raw_filename!r}")
-    if "/" in raw_filename or "\\" in raw_filename or raw_filename in (".", "..") or ".." in Path(raw_filename).parts:
+    if (
+        "\\" in raw_filename
+        or raw_filename.startswith("/")
+        or PurePosixPath(raw_filename).is_absolute()
+        or PureWindowsPath(raw_filename).is_absolute()
+        or PureWindowsPath(raw_filename).drive
+    ):
+        raise ValueError(f"Refusing unsafe absolute or Windows-style artifact path: {raw_filename!r}")
+    parts = raw_filename.split("/")
+    if any(part in ("", ".", "..") for part in parts):
         raise ValueError(f"Refusing unsafe artifact filename with path traversal: {raw_filename!r}")
-    dest = (out_dir / raw_filename).resolve()
-    if dest.parent != out_dir:
+    base = out_dir.resolve()
+    dest = (base / PurePosixPath(*parts)).resolve()
+    if dest == base or not dest.is_relative_to(base):
         raise ValueError(f"Refusing artifact path escaping output directory: {dest}")
     return dest
+
+
+def _model_status(entry: dict, doc: dict) -> str:
+    if entry.get("status"):
+        return str(entry["status"])
+    artifacts = entry.get("artifacts", [])
+    if artifacts and all(a.get("status") == "published" for a in artifacts):
+        return "published"
+    if any(a.get("status") == "published" for a in artifacts):
+        return "partial"
+    return str(doc.get("status", "staged_pre_release"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -49,7 +70,8 @@ def main(argv: list[str] | None = None) -> int:
     models = doc.get("models", [])
     if args.list:
         for entry in models:
-            print(f"{entry['id']:28s}  {entry.get('description', '')}")
+            status = _model_status(entry, doc)
+            print(f"{entry['id']:28s}  [{status}]  {entry.get('description', '')}")
         return 0
 
     selected = [m for m in models if args.model is None or m["id"] == args.model]
@@ -58,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     out_dir = args.output_dir.expanduser().resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    downloaded_or_cached = 0
     pending_count = 0
     for entry in selected:
         for artifact in entry.get("artifacts", []):
@@ -68,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
             dest = _safe_artifact_dest(out_dir, fname)
             if dest.is_file() and expected_sha and "TBD" not in expected_sha and sha256_file(dest) == expected_sha:
                 print(f"[OK cached] {dest}")
+                downloaded_or_cached += 1
                 continue
             if (
                 not url
@@ -79,9 +102,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"[INFO] {fname}: pretrained weights are not published yet; "
                     "train from scratch with `flashmimic-train` or check "
-                    "https://github.com/caozx1110/FlashMimic/releases for future weight releases."
+                    "https://huggingface.co/caozx1110/FlashMimic for future weight releases."
                 )
                 continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
             print(f"[Downloading] {url} -> {dest}")
             urllib.request.urlretrieve(url, dest)
             actual_sha = sha256_file(dest)
@@ -91,11 +115,18 @@ def main(argv: list[str] | None = None) -> int:
                     f"SHA-256 mismatch for {fname}: expected {expected_sha}, got {actual_sha}"
                 )
             print(f"[Verified] {dest} (sha256={actual_sha[:16]}...)")
+            downloaded_or_cached += 1
     if pending_count > 0:
         print(
-            f"[INFO] {pending_count} pretrained checkpoint(s) will be published in a future release "
-            "(https://github.com/caozx1110/FlashMimic/releases)."
+            f"[INFO] {pending_count} unpublished checkpoint artifact(s) skipped; "
+            "train from scratch with `flashmimic-train` or check https://huggingface.co/caozx1110/FlashMimic."
         )
+    if args.model is not None and downloaded_or_cached == 0:
+        print(
+            f"ERROR: No published downloadable artifacts available for model {args.model!r}.",
+            file=sys.stderr,
+        )
+        return 2
     return 0
 
 

@@ -304,10 +304,71 @@ def test_real_config_conflicts_output_guard_and_download_weights(tmp_path: Path)
     assert train_cli.main(["--config", str(p_nl), "--validate-only"]) == 2
     assert train_cli.main(["--config", str(p_nl), "--output-dir", str(tmp_path / "out"), "--validate-only"]) == 0
 
-    # 3. download_weights rejects path traversal and exits 0 cleanly when weights are pending.
+    # 3. download_weights rejects path traversal / absolute / Windows-drive paths, allows safe relative subpaths,
+    #    exits 2 for unpublished explicit --model with 0 files written, and verifies mocked published downloads.
     with pytest.raises(ValueError, match="path traversal"):
         download_weights._safe_artifact_dest(tmp_path, "../escape.pt")
-    assert download_weights.main(["--output-dir", str(tmp_path / "dl")]) == 0
+    with pytest.raises(ValueError, match="path traversal"):
+        download_weights._safe_artifact_dest(tmp_path, "exported/../../escape.pt")
+    with pytest.raises(ValueError):
+        download_weights._safe_artifact_dest(tmp_path, "/etc/passwd")
+    with pytest.raises(ValueError):
+        download_weights._safe_artifact_dest(tmp_path, "C:\\temp\\bad.pt")
+    with pytest.raises(ValueError):
+        download_weights._safe_artifact_dest(tmp_path, "C:bad.pt")
+    with pytest.raises(ValueError):
+        download_weights._safe_artifact_dest(tmp_path, "exported\\policy.onnx")
+    with pytest.raises(ValueError, match="path traversal"):
+        download_weights._safe_artifact_dest(tmp_path, "exported/./policy.onnx")
+    assert download_weights._safe_artifact_dest(tmp_path, "exported/policy.onnx") == (tmp_path.resolve() / "exported/policy.onnx")
+
+    assert download_weights.main(["--list"]) == 0
+    unpub_dir = tmp_path / "dl_unpub"
+    assert download_weights.main(["--model", "flashmimic-g1-robust-swa", "--output-dir", str(unpub_dir)]) == 2
+    assert not unpub_dir.exists()
+
+    manifest_doc = json.loads((REPO_ROOT / "weights/manifest.json").read_text(encoding="utf-8"))
+    by_id = {m["id"]: m for m in manifest_doc["models"]}
+    pub_entry = by_id["flashmimic-g1-default-ema"]
+    assert pub_entry["status"] == "published"
+    pub_names = {a["filename"] for a in pub_entry["artifacts"]}
+    assert {"actor_ema.pt", "exported/policy.onnx", "params/deploy.yaml", "params/deploy_meta.yaml"} <= pub_names
+    for art in pub_entry["artifacts"]:
+        assert art["status"] == "published"
+        assert art["url"].startswith(f"https://huggingface.co/caozx1110/FlashMimic/resolve/{pub_entry['hf_revision']}/")
+        assert art["url"].endswith("/" + art["filename"])
+        assert len(art["sha256"]) == 64 and all(c in "0123456789abcdef" for c in art["sha256"])
+    assert by_id["flashmimic-g1-robust-swa"]["status"] == "staged_pre_release"
+    assert by_id["flashmimic-g1-robust-ema"]["status"] == "staged_pre_release"
+
+    import hashlib
+    import urllib.request
+
+    payloads = {art["filename"]: f"payload:{art['filename']}".encode("utf-8") for art in pub_entry["artifacts"]}
+    mock_manifest = json.loads(json.dumps(manifest_doc))
+    for art in next(m for m in mock_manifest["models"] if m["id"] == "flashmimic-g1-default-ema")["artifacts"]:
+        art["sha256"] = hashlib.sha256(payloads[art["filename"]]).hexdigest()
+    mock_manifest_p = tmp_path / "mock_manifest.json"
+    mock_manifest_p.write_text(json.dumps(mock_manifest), encoding="utf-8")
+    dl_dir = tmp_path / "dl_pub"
+    orig_retrieve = urllib.request.urlretrieve
+    try:
+        def _fake_retrieve(url: str, dest: Path):
+            rel = url.split(f"/resolve/{pub_entry['hf_revision']}/", 1)[1]
+            Path(dest).write_bytes(payloads[rel])
+            return (str(dest), None)
+
+        urllib.request.urlretrieve = _fake_retrieve  # type: ignore[assignment]
+        assert (
+            download_weights.main(
+                ["--manifest", str(mock_manifest_p), "--model", "flashmimic-g1-default-ema", "--output-dir", str(dl_dir)]
+            )
+            == 0
+        )
+        for rel, data in payloads.items():
+            assert (dl_dir / rel).read_bytes() == data
+    finally:
+        urllib.request.urlretrieve = orig_retrieve
 
 
 def test_training_runner_launches_with_core_index_without_sha_and_compact_validate_only(

@@ -53,7 +53,7 @@ FlashMimic bundles clean, pure-ID manifests (zero motion frames) directly inside
 | [`configs/data/g1_actor_split_85_5_10.json`](../configs/data/g1_actor_split_85_5_10.json) | G1 (29-DoF) | `517` actors (`439 / 26 / 52`) | `4bd2d43c95aaf03f034cb037d2895e7ca3476ac95efcae701f094cf44653adf3` | Zero-leakage `85/5/10` actor split (`110,042 / 6,510 / 12,878` clips; 0 actor, clip-ID, or `_M` mirror-family overlap) |
 | [`configs/data/t800_blacklist.json`](../configs/data/t800_blacklist.json) | T800 (25-DoF) | `478` excluded | `73607b30f506f2bc7a929da62eec353faebce773730e33fc45bebe8b8c57d6fd` | Excludes SMPL source-corrupted and `>30 deg/frame` root-jump clips from the `129,778`-clip T800 corpus (`129,300` active) |
 
-> **Canonical Reference Checksums (Optional Opt-In Verification)**: Presets under `configs/` do **not** hardcode corpus SHA-256 locks so custom datasets train out-of-the-box. When reproducing the canonical paper corpora, you may optionally pass `--clip-blacklist-sha256` (from the table above), `--expected-active-clips 129430` (G1) or `129300` (T800), and `--source-core-sha256` (`4e8f77d856ec9d938d8de17ad374d9dec072cebac02ffaa5293af33c837f159c` for the reference G1 `core-v1` index, or `50241538a276624ddaa9d1f06da1d41b5bb221df98b1a62acef2d139e8be26fd` for the reference T800 `core-v1` index).
+> **Canonical Reference Checksums (Optional Opt-In Verification)**: Presets under `configs/` do **not** hardcode corpus SHA-256 locks so custom datasets train out-of-the-box. When reproducing the canonical paper corpora, you may optionally pass `--clip-blacklist-sha256` (from the table above), `--expected-active-clips 129430` (G1) or `129300` (T800), and `--source-core-sha256` (`4e8f77d856ec9d938d8de17ad374d9dec072cebac02ffaa5293af33c837f159c` for the reference G1 `core-v1` index, or `50241538a276624ddaa9d1f06da1d41b5bb221df98b1a62acef2d139e8be26fd` for the reference T800 `core-v1` index). Note that `core_index.json` embeds `manifest_sha256`, so user-built indices will legitimately produce a different SHA-256 unless built from the byte-identical `manifest.json`. For full-corpus evaluation exclusion on the `129,780`-clip packed store, exclude the packed indices in **`excluded_clips`** (not `source_clip_ids`).
 
 ---
 
@@ -64,8 +64,14 @@ FlashMimic bundles clean, pure-ID manifests (zero motion frames) directly inside
 Download the public BONES-SEED G1 120 Hz CSV archive (and optional `smpl_filtered` archive for T800 retargeting) from HuggingFace (`bones-studio/seed`; gated dataset — accept the upstream terms and authenticate with HuggingFace before downloading, as anonymous requests return HTTP 401), then run `flashmimic-prepare-data build` directly — no private selection files are required. Plan roughly `~72 GiB` for the extracted 50 Hz `.npz` store plus `~72 GiB` for the contiguous `mmap` sidecar, in addition to the raw archive and temporary extraction space. By default `build` applies the exact 40-keyword parent/filename filter (`142,220 -> 129,785`), sorts strictly by case-sensitive motion ID (stem), uses the exact upstream `arange(0, (N_30 - 1) / 30, 1 / 50)` time grid and Gaussian `sigma=2` body velocity smoothing, and drops the 5 known `>pi` jump clips (`129,785 -> 129,780`):
 
 ```bash
-# Auto-discover upstream BONES-SEED G1 CSVs (120 Hz -> stride-4 30 Hz -> 50 Hz MuJoCo FK),
+# Pure Unitree G1 CSV build (120 Hz -> stride-4 30 Hz -> 50 Hz MuJoCo FK),
 # applying the 40-keyword filter and dropping the 5 known >pi joint-jump clips (129,780 clips)
+uv run flashmimic-prepare-data build \
+  --csv-root /path/to/bones_seed/g1/csv \
+  --output data/g1_bones_store \
+  --mmap data/g1_bones_mmap
+
+# Optional: SMPL-paired build (add --smpl-root when pairing SMPL or preparing EngineAI T800 retargeting)
 uv run flashmimic-prepare-data build \
   --csv-root /path/to/bones_seed/g1/csv \
   --smpl-root /path/to/bones_seed/smpl_filtered \
