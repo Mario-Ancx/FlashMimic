@@ -2,7 +2,7 @@
 # Strictly matched 16-min wall-clock budget & backbone to E7a (~25,600 updates ~= RTX 4090 10-min updates).
 # Engages zero-host-sync forward physics screening and phase-aligned carried-state + pre-failure branch resets
 # at start_frac=0.50 (t=8.0 min, where coverage is already >93%) with 4 screening rounds (~11 s total = 1.15% overhead).
-base_config: /home/ancx/mimic/experiments_log/configs/e7a_fast16g_16m_base.yaml
+base_config: e7a_fast16g_16m_base.yaml
 
 flashmimic:
   variant: g1_rtx5070ti_fast16g_16m_opt

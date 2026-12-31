@@ -7,10 +7,12 @@ import json
 import math
 from pathlib import Path
 
-ROOT = Path("/home/ancx/mimic")
+import os
+
+ROOT = Path(os.environ.get("FLASHMIMIC_WORK_ROOT", Path(__file__).resolve().parents[3]))
 RUNS = ROOT / "runs"
 EVALS = ROOT / "evals"
-OUT = ROOT / "experiments_log" / "tables"
+OUT = Path(__file__).resolve().parent
 
 EXPERIMENTS = [
     # (id, desc, seed, budget_min, run_dir, uni862, strict862, full40)

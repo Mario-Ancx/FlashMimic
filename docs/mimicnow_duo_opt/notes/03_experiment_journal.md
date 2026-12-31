@@ -4,16 +4,16 @@
 
 ### 阶段 1：代码拉取、环境核查与数据集准备
 
-1. **仓库克隆**：拉取 `https://github.com/caozx1110/FlashMimic`（commit `633b8c9fbe794e2746cf5aff966f46e9066b1a36`）至 `/home/ancx/mimic/FlashMimic`。
+1. **仓库克隆**：拉取 `https://github.com/caozx1110/FlashMimic`（commit `633b8c9fbe794e2746cf5aff966f46e9066b1a36`）。
 2. **算力与驱动核查**：
-   - **A800 服务器（`172.29.17.45`）**：8× NVIDIA A800-SXM4-80GB（GPU 2/3/4/7 空闲）、128 核 Xeon 8358P、1 TB RAM；但主机 NVIDIA 驱动为 `550.54.14`（CUDA 12.4）。由于 `flashmimic==0.2.0` 依赖 `mujoco-warp>=4.1.0` -> `warp-lang==1.20.1`（要求 CUDA Driver >= 13.0）及 `torch==2.14.1+cu130`，A800 上无法初始化 CUDA 13 设备，因此将 A800 用作 128 核 CPU 数据预处理与全量 CPU 回归测试节点。
-   - **本机工作站**：`NVIDIA GeForce RTX 5070 Ti (16 GiB, sm_120)`，驱动 `595.112.07`（CUDA 13.2），原生完全支持 `torch 2.14.1+cu130` + `mujoco 4.1.0` + `mujoco-warp 4.1.0` + `warp-lang 1.20.1`。
+   - **数据预处理主机**：128 核 CPU 节点用于并行数据预处理与全量 CPU 回归测试（注：`flashmimic==0.2.0` 依赖 `mujoco-warp>=4.1.0` -> `warp-lang==1.20.1` 及 `torch==2.14.1+cu130`，GPU 节点需 NVIDIA Driver >= 13.0）。
+   - **GPU 训练工作站**：`NVIDIA GeForce RTX 5070 Ti (16 GiB, sm_120)`，Driver `595.112.07`（CUDA 13.2），原生支持 `torch 2.14.1+cu130` + `mujoco 4.1.0` + `mujoco-warp 4.1.0` + `warp-lang 1.20.1`。
 3. **数据集与网格资产**：
    - **BONES-SEED**（`bones-studio/seed`）为 HuggingFace Gated 数据集，当前无已授权 HF token，暂无法直接拉取原始归档。
    - **LAFAN1-G1**（`lvhaidong/LAFAN1_Retargeting_Dataset`）：公开可拉取全部 40 条 30 Hz G1 动作 CSV。在 128 核服务器上通过 `flashmimic-prepare-data lafan1 --mode both --strict-canonical --mmap` 构建标准 50 Hz 动作库并生成 `core_index.json`：
      - `windows862`：862 条 10 s 窗口（431,000 帧），128 个原形；
      - `full40`：40 条完整长序列（441,120 帧，单条最长 13,654 步 ≈ 4.5 分钟），16 个原形。
-   - **Unitree G1 STL 网格**：从 `unitreerobotics/unitree_ros`（`robots/g1_description/meshes`，171 个 STL）稀疏拉取至 `/home/ancx/mimic/assets/unitree_ros/robots/g1_description/meshes`，通过 `FLASHMIMIC_G1_MESH_DIR` 传入。
+   - **Unitree G1 STL 网格**：从 `unitreerobotics/unitree_ros`（`robots/g1_description/meshes`，171 个 STL）拉取，并通过环境变量 `FLASHMIMIC_G1_MESH_DIR` 传入。
 
 ### 阶段 2：代码实现与 0-GPU 回归验证
 
